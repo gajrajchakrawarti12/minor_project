@@ -23,6 +23,13 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 
+import com.google.ortools.Loader;
+import com.google.ortools.sat.BoolVar;
+import com.google.ortools.sat.CpModel;
+import com.google.ortools.sat.CpSolver;
+import com.google.ortools.sat.CpSolverStatus;
+import com.google.ortools.sat.LinearExpr;
+
 import com.backend.common.exception.InvalidRequestException;
 import com.backend.batch.BatchEntity;
 import com.backend.batch.BatchRepository;
@@ -281,36 +288,11 @@ public class GenerationService {
         }
         validateDepartmentResourceFeasibility(baseTasks, precomputedSlots);
 
-        Random seedRandom = new Random();
-
-        for (int attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
-            if (shouldStop(deadlineNanos)) {
-                throwGenerationTimeout();
-            }
-
-            long seed = seedRandom.nextLong();
-            Random attemptRandom = new Random(seed);
-            boolean exhaustiveAttempt = (attempt == MAX_RETRY_ATTEMPTS);
-
-            List<SessionTask> tasks = new ArrayList<>(baseTasks);
-            Collections.shuffle(tasks, attemptRandom);
-
-            SchedulingState state = new SchedulingState(precomputedSlots.slotIndexById(), sortedSlots.size());
-            seedStateWithExistingTimetables(state, existingTimetables);
-            List<TimetableEntity> result = new ArrayList<>();
-            SearchBudget searchBudget = new SearchBudget(MAX_RECURSIVE_STATES_PER_ATTEMPT);
-
-            if (assignRecursively(tasks, result, state, precomputedSlots, searchBudget, attemptRandom, 0,
-                    exhaustiveAttempt, deadlineNanos)) {
-                return result;
-            }
-        }
-
         if (shouldStop(deadlineNanos)) {
             throwGenerationTimeout();
         }
 
-        return null;
+        return solveWithCpSat(baseTasks, existingTimetables, precomputedSlots, sortedSlots.size(), deadlineNanos);
     }
 
     // ================= TASK BUILDER =================
@@ -413,6 +395,160 @@ public class GenerationService {
     }
 
     // ================= BACKTRACKING =================
+
+    private List<TimetableEntity> solveWithCpSat(
+            List<SessionTask> tasks,
+            List<TimetableEntity> existingTimetables,
+            PrecomputedSlots precomputedSlots,
+            int totalSlotCount,
+            long deadlineNanos) {
+
+        Loader.loadNativeLibraries();
+
+        SchedulingState seededState = new SchedulingState(precomputedSlots.slotIndexById(), totalSlotCount);
+        seedStateWithExistingTimetables(seededState, existingTimetables);
+
+        List<List<AssignmentOption>> optionsByTask = new ArrayList<>(tasks.size());
+        for (SessionTask task : tasks) {
+            if (shouldStop(deadlineNanos)) {
+                throwGenerationTimeout();
+            }
+
+            List<AssignmentOption> options = getAllPossibleAssignments(
+                    task,
+                    seededState,
+                    precomputedSlots,
+                    Integer.MAX_VALUE,
+                    deadlineNanos);
+            if (options.isEmpty()) {
+                return null;
+            }
+            optionsByTask.add(options);
+        }
+
+        CpModel model = new CpModel();
+        Map<String, List<BoolVar>> resourceSlotVars = new HashMap<>();
+        Map<String, List<BoolVar>> subjectDayVars = new HashMap<>();
+        Map<String, List<BoolVar>> practicalDayVars = new HashMap<>();
+        Map<String, List<WeightedVar>> batchDayLoadVars = new HashMap<>();
+        Map<String, Map<Long, BoolVar>> subjectTeacherVars = new HashMap<>();
+        List<List<BoolVar>> varsByTask = new ArrayList<>(tasks.size());
+
+        for (int taskIndex = 0; taskIndex < tasks.size(); taskIndex++) {
+            SessionTask task = tasks.get(taskIndex);
+            List<AssignmentOption> options = optionsByTask.get(taskIndex);
+            List<BoolVar> taskVars = new ArrayList<>(options.size());
+
+            for (int optionIndex = 0; optionIndex < options.size(); optionIndex++) {
+                AssignmentOption option = options.get(optionIndex);
+                BoolVar selected = model.newBoolVar("task_" + taskIndex + "_option_" + optionIndex);
+                taskVars.add(selected);
+
+                Long batchId = task.getBatch().getId();
+                Long subjectId = task.getSubject().getId();
+                Long teacherId = option.teacher().getId();
+                Long roomId = option.room().getId();
+                int dayIndex = option.slotGroup().dayIndex();
+
+                for (int slotIndex : option.slotGroup().slotIndexes()) {
+                    addGroupedVar(resourceSlotVars, "batch:" + batchId + ":slot:" + slotIndex, selected);
+                    addGroupedVar(resourceSlotVars, "teacher:" + teacherId + ":slot:" + slotIndex, selected);
+                    addGroupedVar(resourceSlotVars, "room:" + roomId + ":slot:" + slotIndex, selected);
+                }
+
+                String batchDayKey = "batch:" + batchId + ":day:" + dayIndex;
+                addGroupedVar(subjectDayVars, batchDayKey + ":subject:" + subjectId, selected);
+                batchDayLoadVars.computeIfAbsent(batchDayKey, ignored -> new ArrayList<>())
+                        .add(new WeightedVar(selected, option.slotGroup().length()));
+
+                if (task.getSessionType() == SessionType.PRACTICAL) {
+                    addGroupedVar(practicalDayVars, batchDayKey, selected);
+                }
+
+                String subjectKey = batchId + ":" + subjectId;
+                BoolVar subjectTeacher = subjectTeacherVars
+                        .computeIfAbsent(subjectKey, ignored -> new HashMap<>())
+                        .computeIfAbsent(teacherId,
+                                ignored -> model.newBoolVar("subject_" + batchId + "_" + subjectId
+                                        + "_teacher_" + teacherId));
+                model.addLessOrEqual(selected, subjectTeacher);
+            }
+
+            model.addEquality(LinearExpr.sum(taskVars.toArray(new BoolVar[0])), 1);
+            varsByTask.add(taskVars);
+        }
+
+        addAtMostOneConstraints(model, resourceSlotVars);
+    addAtMostOneConstraints(model, subjectDayVars);
+        addAtMostOneConstraints(model, practicalDayVars);
+
+        for (List<WeightedVar> variables : batchDayLoadVars.values()) {
+            model.addLessOrEqual(weightedSum(variables), MAX_CLASSES_PER_DAY);
+        }
+
+        for (Map<Long, BoolVar> teacherVars : subjectTeacherVars.values()) {
+            model.addEquality(LinearExpr.sum(teacherVars.values().toArray(new BoolVar[0])), 1);
+        }
+
+        List<BoolVar> objectiveVars = new ArrayList<>();
+        List<Long> objectiveWeights = new ArrayList<>();
+        for (int taskIndex = 0; taskIndex < tasks.size(); taskIndex++) {
+            List<AssignmentOption> options = optionsByTask.get(taskIndex);
+            List<BoolVar> taskVars = varsByTask.get(taskIndex);
+            for (int optionIndex = 0; optionIndex < options.size(); optionIndex++) {
+                objectiveVars.add(taskVars.get(optionIndex));
+                objectiveWeights.add((long) options.get(optionIndex).score());
+            }
+        }
+        model.minimize(LinearExpr.weightedSum(
+                objectiveVars.toArray(new BoolVar[0]),
+                objectiveWeights.stream().mapToLong(Long::longValue).toArray()));
+
+        CpSolver solver = new CpSolver();
+        solver.getParameters().setMaxTimeInSeconds(
+                Math.max(0.001, (deadlineNanos - System.nanoTime()) / 1_000_000_000.0));
+        solver.getParameters().setNumSearchWorkers(Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
+        CpSolverStatus status = solver.solve(model);
+
+        if (status != CpSolverStatus.OPTIMAL && status != CpSolverStatus.FEASIBLE) {
+            return null;
+        }
+
+        List<TimetableEntity> result = new ArrayList<>();
+        for (int taskIndex = 0; taskIndex < tasks.size(); taskIndex++) {
+            List<BoolVar> taskVars = varsByTask.get(taskIndex);
+            for (int optionIndex = 0; optionIndex < taskVars.size(); optionIndex++) {
+                if (solver.booleanValue(taskVars.get(optionIndex))) {
+                    appendTimetableEntries(result, tasks.get(taskIndex), optionsByTask.get(taskIndex).get(optionIndex));
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
+    private void addGroupedVar(Map<String, List<BoolVar>> groups, String key, BoolVar variable) {
+        groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(variable);
+    }
+
+    private void addAtMostOneConstraints(CpModel model, Map<String, List<BoolVar>> groups) {
+        for (List<BoolVar> variables : groups.values()) {
+            model.addAtMostOne(variables.toArray(new BoolVar[0]));
+        }
+    }
+
+    private LinearExpr weightedSum(List<WeightedVar> variables) {
+        BoolVar[] vars = new BoolVar[variables.size()];
+        long[] weights = new long[variables.size()];
+        for (int i = 0; i < variables.size(); i++) {
+            vars[i] = variables.get(i).variable();
+            weights[i] = variables.get(i).weight();
+        }
+        return LinearExpr.weightedSum(vars, weights);
+    }
+
+    private record WeightedVar(BoolVar variable, long weight) {
+    }
 
     private boolean assignRecursively(
             List<SessionTask> tasks,
@@ -647,7 +783,7 @@ public class GenerationService {
             return List.of();
         }
 
-        List<AssignmentOption> bestOptions = new ArrayList<>(branchLimit);
+        List<AssignmentOption> bestOptions = new ArrayList<>(Math.min(branchLimit, 1024));
         Long batchId = task.getBatch().getId();
         List<RoomEntity> roomPool = resolveRoomPool(task, state, precomputedSlots);
         List<TeacherCandidate> teacherCandidates = orderTeacherCandidates(resolveTeacherCandidates(task, state), state);
