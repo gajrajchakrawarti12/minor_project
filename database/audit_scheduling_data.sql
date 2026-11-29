@@ -16,18 +16,33 @@ GROUP BY d.id, d.abbreviation, d.name, b.semester
 ORDER BY d.id, b.semester;
 
 -- 3. Time-slot coverage: each weekday must have exactly the six institutional periods.
-SELECT day, COUNT(*) AS slot_count,
+WITH expected_days AS (
+    SELECT 'MONDAY' AS day UNION ALL
+    SELECT 'TUESDAY' UNION ALL
+    SELECT 'WEDNESDAY' UNION ALL
+    SELECT 'THURSDAY' UNION ALL
+    SELECT 'FRIDAY'
+)
+SELECT expected_days.day,
+       COUNT(time_slots.id) AS slot_count,
        SUM(CASE
-             WHEN (start_time = '10:30:00' AND end_time = '11:30:00')
-               OR (start_time = '11:30:00' AND end_time = '12:30:00')
-               OR (start_time = '12:30:00' AND end_time = '13:30:00')
-               OR (start_time = '14:30:00' AND end_time = '15:30:00')
-               OR (start_time = '15:30:00' AND end_time = '16:30:00')
-               OR (start_time = '16:30:00' AND end_time = '17:30:00')
+             WHEN (time_slots.start_time = '10:30:00' AND time_slots.end_time = '11:30:00')
+               OR (time_slots.start_time = '11:30:00' AND time_slots.end_time = '12:30:00')
+               OR (time_slots.start_time = '12:30:00' AND time_slots.end_time = '13:30:00')
+               OR (time_slots.start_time = '14:30:00' AND time_slots.end_time = '15:30:00')
+               OR (time_slots.start_time = '15:30:00' AND time_slots.end_time = '16:30:00')
+               OR (time_slots.start_time = '16:30:00' AND time_slots.end_time = '17:30:00')
              THEN 1 ELSE 0 END) AS valid_period_count
+FROM expected_days
+LEFT JOIN time_slots ON UPPER(time_slots.day) = expected_days.day
+GROUP BY expected_days.day
+ORDER BY FIELD(expected_days.day, 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY');
+
+-- Any weekend or non-institutional day records are invalid.
+SELECT id, day, start_time, end_time
 FROM time_slots
-GROUP BY day
-ORDER BY FIELD(day, 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY');
+WHERE UPPER(day) NOT IN ('MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY')
+ORDER BY day, start_time;
 
 -- 4. Subjects that have no explicit department mapping and no owning department.
 SELECT s.id, s.name
