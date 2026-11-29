@@ -25,44 +25,50 @@ public class UserService implements UserDetailsService {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
-    // Method to load user details by username for authentication
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
         UserEntity userEntity = userRepository.findByUsername(username);
         if (userEntity == null) {
-            throw new UsernameNotFoundException("User not found with username: " + username);
+            throw new UsernameNotFoundException("User not found");
         }
         String role = userEntity.getRole() != null ? userEntity.getRole().name() : UserRole.STUDENT.name();
         return new UserRequestModel(userEntity.getUsername(), userEntity.getPassword(), role);
     }
 
-    // Method to save a new user
     public UserResponseModel saveUser(UserRequestModel user) {
-        if (userRepository.existsByUsername(user.getUsername())) {
+        if (user.getUsername() == null || user.getUsername().isBlank()
+                || user.getPassword() == null || user.getPassword().isBlank()) {
+            throw new com.backend.common.exception.InvalidRequestException(
+                    "Username and password are required");
+        }
+
+        String username = user.getUsername().trim();
+        if (userRepository.existsByUsername(username)) {
             throw new UserAlreadyExistsException("Username already exists");
         }
+
         UserEntity userEntity = new UserEntity();
-        userEntity.setUsername(user.getUsername());
+        userEntity.setUsername(username);
         userEntity.setPassword(passwordEncoder.encode(user.getPassword()));
         // Public signup must never allow a caller to assign privileged roles.
         userEntity.setRole(UserRole.STUDENT);
-        try {
-            userRepository.save(userEntity);
-        } catch (Exception e) {
-            throw new UserAlreadyExistsException("Unable to create account");
-        }
+
+        // Do not translate every persistence failure into a duplicate-username
+        // response. Database constraint failures are mapped centrally to 409;
+        // unexpected persistence failures remain 500s and are logged.
+        userRepository.save(userEntity);
+
         return new UserResponseModel(userEntity.getUsername(), userEntity.getRole().name());
     }
 
     public UserEntity getUserByUsername(String username) {
         UserEntity userEntity = userRepository.findByUsername(username);
         if (userEntity == null) {
-            throw new UsernameNotFoundException("User not found with username: " + username);
+            throw new UsernameNotFoundException("User not found");
         }
         return userEntity;
     }
 
-    // Method to verify user credentials and generate JWT token
     public String verifyUser(UserRequestModel user, AuthenticationManager authenticationManager) {
         if (user.getUsername() == null || user.getPassword() == null) {
             throw new InvalidCredentialException("Invalid credentials");
@@ -72,9 +78,8 @@ public class UserService implements UserDetailsService {
             authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(user.getUsername(), user.getPassword()));
             return jwtService.generateToken(user.getUsername());
-        } catch (BadCredentialsException ex) {
+        } catch (BadCredentialsException | UsernameNotFoundException ex) {
             throw new InvalidCredentialException("Invalid credentials");
         }
     }
-
 }
