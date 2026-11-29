@@ -16,7 +16,7 @@ final class SchedulingConstants {
     static final int SINGLE_BATCH_CHUNK_THRESHOLD = 8;
     static final int MEDIUM_BATCH_CHUNK_THRESHOLD = 6;
     static final int MAX_CHUNK_ORDER_ATTEMPTS = 6;
-    static final List<Integer> PRACTICAL_SLOT_OPTIONS = List.of(3, 2, 1);
+    static final List<Integer> PRACTICAL_SLOT_OPTIONS = List.of(3, 2);
 
     static final int TEACHER_LOAD_WEIGHT = 10;
     static final int ROOM_LOAD_WEIGHT = 5;
@@ -29,14 +29,13 @@ final class SchedulingConstants {
     static final int ROOM_SWITCH_PENALTY = 25; // High enough to matter, low enough to not break the solver
 
 
+    // The institution timetable is Monday-Friday only. Weekend slots are invalid.
     static final Map<String, Integer> DAY_ORDER = Map.of(
             "MONDAY", 1,
             "TUESDAY", 2,
             "WEDNESDAY", 3,
             "THURSDAY", 4,
-            "FRIDAY", 5,
-            "SATURDAY", 6,
-            "SUNDAY", 7);
+            "FRIDAY", 5);
 
     private SchedulingConstants() {
     }
