@@ -1,6 +1,5 @@
 package com.backend.scheduling;
 
-import java.time.Duration;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -107,7 +106,7 @@ public class TimetableConstraintValidator {
 
         for (Map.Entry<BatchSubjectDayKey, List<TimetableEntity>> group : byBatchSubjectDay.entrySet()) {
             long nonLabPeriods = group.getValue().stream().filter(row -> !row.getRoom().isLab()).count();
-            int practicalRuns = countPracticalRuns(group.getValue());
+            int practicalRuns = countPracticalRuns(group.getValue(), violations);
             if (nonLabPeriods + practicalRuns > 1) {
                 violations.add("Batch " + group.getKey().batchId() + " has subject "
                         + group.getKey().subjectId() + " scheduled more than once on "
@@ -184,14 +183,14 @@ public class TimetableConstraintValidator {
             BatchDayKey key,
             List<TimetableEntity> entries,
             Set<String> violations) {
-        int runs = countPracticalRuns(entries);
+        int runs = countPracticalRuns(entries, violations);
         if (runs > 1) {
             violations.add("Batch " + key.batchId() + " has more than one practical block on "
                     + key.day() + ".");
         }
     }
 
-    private int countPracticalRuns(List<TimetableEntity> entries) {
+    private int countPracticalRuns(List<TimetableEntity> entries, Set<String> violations) {
         Map<PracticalKey, List<TimetableEntity>> byPractical = new HashMap<>();
         for (TimetableEntity entry : entries) {
             if (!entry.getRoom().isLab()) {
@@ -217,7 +216,7 @@ public class TimetableConstraintValidator {
                 LocalTime start = entry.getTimeSlot().getStartTime();
                 if (previousEnd == null || !previousEnd.equals(start)) {
                     if (runLength > 0) {
-                        validatePracticalRunLength(runLength, entry, null);
+                        validatePracticalRunLength(runLength, entry, violations);
                         runs++;
                     }
                     runLength = 1;
@@ -227,6 +226,7 @@ public class TimetableConstraintValidator {
                 previousEnd = entry.getTimeSlot().getEndTime();
             }
             if (runLength > 0) {
+                validatePracticalRunLength(runLength, sorted.get(sorted.size() - 1), violations);
                 runs++;
             }
         }
@@ -234,7 +234,7 @@ public class TimetableConstraintValidator {
     }
 
     private void validatePracticalRunLength(int length, TimetableEntity entry, Set<String> violations) {
-        if (violations != null && length != 2 && length != 3) {
+        if (length != 2 && length != 3) {
             violations.add("Practical block for batch " + entry.getBatch().getId()
                     + " and subject " + entry.getSubject().getId()
                     + " must occupy exactly two or three consecutive hours.");
