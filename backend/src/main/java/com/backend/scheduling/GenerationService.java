@@ -1668,7 +1668,7 @@ public class GenerationService {
         }
 
         Set<Long> permittedIds = new HashSet<>();
-        for (DepartmentEntity department : departmentRepository.findAllById(teachingDepartmentIds)) {
+        for (DepartmentEntity department : departmentRepository.findWithAllowedTeacherDepartmentsByIdIn(teachingDepartmentIds)) {
             if (department.getAllowedTeacherDepartments() == null) {
                 continue;
             }

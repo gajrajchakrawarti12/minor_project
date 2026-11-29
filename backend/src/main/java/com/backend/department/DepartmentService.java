@@ -65,6 +65,7 @@ public class DepartmentService {
         }
     }
 
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
     public List<DepartmentResponseModel> getAllowedTeacherDepartments(Long teachingDepartmentId) {
         DepartmentEntity department = departmentRepository.findById(teachingDepartmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Department not found with id: " + teachingDepartmentId));
