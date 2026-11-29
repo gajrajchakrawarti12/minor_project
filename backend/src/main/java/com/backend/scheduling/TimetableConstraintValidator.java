@@ -13,6 +13,7 @@ import java.util.Set;
 import org.springframework.stereotype.Component;
 
 import com.backend.batch.BatchEntity;
+import com.backend.department.DepartmentEntity;
 import com.backend.room.RoomEntity;
 import com.backend.subject.SubjectEntity;
 import com.backend.teacher.TeacherEntity;
@@ -145,6 +146,27 @@ public class TimetableConstraintValidator {
 
         Long teacherDepartmentId = teacher.getDepartment() == null ? null : teacher.getDepartment().getId();
         boolean departmentAllowed = teacherDepartmentId != null && allowedDepartmentIds.contains(teacherDepartmentId);
+
+        // Cross-department eligibility is directional: each teaching department
+        // explicitly lists the departments allowed to provide its teachers.
+        if (!departmentAllowed && teacherDepartmentId != null) {
+            Set<DepartmentEntity> teachingDepartments = new HashSet<>();
+            if (subject.getDepartments() != null) {
+                subject.getDepartments().stream()
+                        .filter(department -> department != null && department.getId() != null)
+                        .forEach(teachingDepartments::add);
+            }
+            if (teachingDepartments.isEmpty() && batch.getDepartment() != null) {
+                teachingDepartments.add(batch.getDepartment());
+            }
+
+            departmentAllowed = teachingDepartments.stream()
+                    .filter(department -> department.getAllowedTeacherDepartments() != null)
+                    .flatMap(department -> department.getAllowedTeacherDepartments().stream())
+                    .anyMatch(permittedDepartment -> permittedDepartment != null
+                            && teacherDepartmentId.equals(permittedDepartment.getId()));
+        }
+
         boolean specialized = teacher.getSpecializations() != null && teacher.getSpecializations().stream()
                 .anyMatch(candidate -> candidate != null && candidate.getId() != null
                         && candidate.getId().equals(subject.getId()));
@@ -152,7 +174,8 @@ public class TimetableConstraintValidator {
         if (!departmentAllowed || !specialized) {
             violations.add("Teacher " + teacher.getId() + " is not eligible for subject "
                     + subject.getId() + " in batch " + batch.getId()
-                    + "; department and subject specialization must both match.");
+                    + "; teacher must belong to the subject department or an explicitly permitted "
+                    + "cross-department source department, and must have the subject specialization.");
         }
     }
 

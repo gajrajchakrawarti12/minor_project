@@ -84,6 +84,41 @@ class TimetableConstraintValidatorTest {
     }
 
     @Test
+    void acceptsQualifiedTeacherFromExplicitlyPermittedDepartment() {
+        DepartmentEntity externalDepartment = new DepartmentEntity();
+        externalDepartment.setId(2L);
+        externalDepartment.setName("Information Technology");
+        externalDepartment.setAbbreviation("IT");
+        department.setAllowedTeacherDepartments(Set.of(externalDepartment));
+
+        SubjectEntity databaseSubject = subject(22L, "Database Systems", 1, 0, 0);
+        TeacherEntity externalTeacher = teacher(31L, externalDepartment, databaseSubject);
+        RoomEntity classroom = room(41L, false);
+
+        List<TimetableEntity> entries = List.of(
+                row(batch, databaseSubject, externalTeacher, classroom,
+                        slot(4L, "MONDAY", "10:30", "11:30")));
+
+        assertTrue(validator.validate(entries).isEmpty());
+    }
+
+    @Test
+    void rejectsQualifiedTeacherFromUnpermittedDepartment() {
+        DepartmentEntity externalDepartment = new DepartmentEntity();
+        externalDepartment.setId(3L);
+        SubjectEntity databaseSubject = subject(22L, "Database Systems", 1, 0, 0);
+        TeacherEntity externalTeacher = teacher(31L, externalDepartment, databaseSubject);
+        RoomEntity classroom = room(41L, false);
+
+        List<TimetableEntity> entries = List.of(
+                row(batch, databaseSubject, externalTeacher, classroom,
+                        slot(4L, "MONDAY", "10:30", "11:30")));
+
+        assertTrue(validator.validate(entries).stream()
+                .anyMatch(message -> message.contains("explicitly permitted")));
+    }
+
+    @Test
     void rejectsRoomChangeBetweenAdjacentClasses() {
         SubjectEntity first = subject(22L, "Algorithms", 1, 0, 0);
         SubjectEntity second = subject(23L, "Database Systems", 1, 0, 0);
