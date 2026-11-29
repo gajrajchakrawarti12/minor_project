@@ -35,6 +35,8 @@ import com.google.ortools.sat.LinearExpr;
 import com.backend.common.exception.InvalidRequestException;
 import com.backend.batch.BatchEntity;
 import com.backend.batch.BatchRepository;
+import com.backend.department.DepartmentEntity;
+import com.backend.department.DepartmentRepository;
 import com.backend.room.RoomEntity;
 import com.backend.room.RoomRepository;
 import com.backend.subject.SubjectEntity;
@@ -58,6 +60,8 @@ public class GenerationService {
 
     @Autowired
     private BatchRepository batchRepository;
+    @Autowired
+    private DepartmentRepository departmentRepository;
     @Autowired
     private TimeSlotRepository timeSlotRepository;
     @Autowired
@@ -324,18 +328,22 @@ public class GenerationService {
                         subject.getId(),
                         subjectId -> teacherRepository.findDistinctBySpecializations_Id(subjectId));
 
+                Set<Long> permittedExternalDepartmentIds = resolvePermittedExternalTeacherDepartmentIds(
+                        allowedDepartmentIds);
+
                 List<TeacherEntity> specializedTeachers = allSpecializedTeachers.stream()
                         .filter(teacher -> belongsToAllowedDepartment(teacher, allowedDepartmentIds))
                         .toList();
 
-                List<TeacherEntity> fallbackTeachers = List.of();
+                List<TeacherEntity> fallbackTeachers = allSpecializedTeachers.stream()
+                        .filter(teacher -> belongsToAllowedDepartment(teacher, permittedExternalDepartmentIds))
+                        .toList();
 
-                if (specializedTeachers.isEmpty()) {
+                if (specializedTeachers.isEmpty() && fallbackTeachers.isEmpty()) {
                     throw new InvalidRequestException(
-                            "No eligible teacher for subject '" + subject.getName()
-                                    + "'. A teacher must belong to one of the subject's allowed departments "
-                                    + allowedDepartmentIds
-                                    + " and have this subject in their specializations.");
+                            "No qualified teacher is available for subject '" + subject.getName()
+                                    + "'. Add a qualified teacher to its department or configure an allowed "
+                                    + "cross-department teaching permission.");
                 }
 
                 addTasks(tasks, batch, subject, SessionType.LECTURE, safe(subject.getLecture()), 0,
@@ -1652,6 +1660,25 @@ public class GenerationService {
         }
 
         return Set.copyOf(departmentIds);
+    }
+
+    private Set<Long> resolvePermittedExternalTeacherDepartmentIds(Set<Long> teachingDepartmentIds) {
+        if (teachingDepartmentIds == null || teachingDepartmentIds.isEmpty()) {
+            return Set.of();
+        }
+
+        Set<Long> permittedIds = new HashSet<>();
+        for (DepartmentEntity department : departmentRepository.findWithAllowedTeacherDepartmentsByIdIn(teachingDepartmentIds)) {
+            if (department.getAllowedTeacherDepartments() == null) {
+                continue;
+            }
+            department.getAllowedTeacherDepartments().stream()
+                    .map(DepartmentEntity::getId)
+                    .filter(java.util.Objects::nonNull)
+                    .forEach(permittedIds::add);
+        }
+        permittedIds.removeAll(teachingDepartmentIds);
+        return Set.copyOf(permittedIds);
     }
 
     private boolean belongsToAllowedDepartment(TeacherEntity teacher, Set<Long> allowedDepartmentIds) {

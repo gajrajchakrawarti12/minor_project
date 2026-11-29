@@ -46,6 +46,17 @@ public class DepartmentController {
         return ResponseEntity.ok(departmentService.updateDepartment(id, request));
     }
 
+    @GetMapping("/{id}/teaching-permissions")
+    public ResponseEntity<List<DepartmentResponseModel>> getTeachingPermissions(@PathVariable Long id) {
+        return ResponseEntity.ok(departmentService.getAllowedTeacherDepartments(id));
+    }
+
+    @PutMapping("/{id}/teaching-permissions")
+    public ResponseEntity<List<DepartmentResponseModel>> updateTeachingPermissions(
+            @PathVariable Long id, @RequestBody List<Long> teacherDepartmentIds) {
+        return ResponseEntity.ok(departmentService.updateAllowedTeacherDepartments(id, teacherDepartmentIds));
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteDepartment(@PathVariable Long id) {
         departmentService.deleteDepartment(id);

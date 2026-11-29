@@ -1,6 +1,8 @@
 package com.backend.department;
 
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -61,6 +63,40 @@ public class DepartmentService {
         } catch (DataIntegrityViolationException ex) {
             throw new DuplicateResourceException("Department with same name or abbreviation already exists");
         }
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public List<DepartmentResponseModel> getAllowedTeacherDepartments(Long teachingDepartmentId) {
+        DepartmentEntity department = departmentRepository.findById(teachingDepartmentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Department not found with id: " + teachingDepartmentId));
+        return department.getAllowedTeacherDepartments().stream()
+                .map(this::toResponse)
+                .sorted(java.util.Comparator.comparing(DepartmentResponseModel::getName))
+                .toList();
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public List<DepartmentResponseModel> updateAllowedTeacherDepartments(Long teachingDepartmentId, List<Long> teacherDepartmentIds) {
+        DepartmentEntity teachingDepartment = departmentRepository.findById(teachingDepartmentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Department not found with id: " + teachingDepartmentId));
+
+        Set<Long> requestedIds = teacherDepartmentIds == null ? Set.of() : teacherDepartmentIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (requestedIds.contains(teachingDepartmentId)) {
+            throw new com.backend.common.exception.InvalidRequestException(
+                    "A department cannot be configured as its own external teacher department");
+        }
+
+        List<DepartmentEntity> selected = departmentRepository.findAllById(requestedIds);
+        if (selected.size() != requestedIds.size()) {
+            throw new ResourceNotFoundException("One or more selected teacher departments do not exist");
+        }
+        teachingDepartment.setAllowedTeacherDepartments(new java.util.HashSet<>(selected));
+        departmentRepository.save(teachingDepartment);
+        return selected.stream().map(this::toResponse)
+                .sorted(java.util.Comparator.comparing(DepartmentResponseModel::getName))
+                .toList();
     }
 
     public void deleteDepartment(Long id) {
