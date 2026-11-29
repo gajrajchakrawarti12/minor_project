@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { authContext } from "@/features/auth/authContext";
-import type { ApiError } from "@/shared/api/http";
+import { resolveApiErrorMessage } from "@/shared/lib/apiErrors";
 
 function Signup() {
     const [username, setUsername] = useState("");
@@ -11,81 +11,85 @@ function Signup() {
     const navigate = useNavigate();
 
     useEffect(() => {
-        if (!authContext) return;
-        
+        let active = true;
+
         const checkAuth = async () => {
-            if (await authContext.isAuthenticated()) {
-                navigate("/");
+            try {
+                if (await authContext.isAuthenticated() && active) {
+                    navigate("/");
+                }
+            } catch {
+                // A failed session check should leave the signup form usable.
             }
-        }
-        checkAuth();
+        };
+
+        void checkAuth();
+        return () => {
+            active = false;
+        };
     }, [navigate]);
 
-    if (!authContext) {
-        return (
-            <div className="w-full h-[calc(100vh-5rem)] flex items-center justify-center">
-                <p className="text-red-500 text-xl">Authentication context is not available. Please try again later.</p>
-            </div>
-        );
-    }
+    const handleSignup = async (e: React.FormEvent<HTMLFormElement>) => {
+        e.preventDefault();
+        setError(null);
+        setIsLoading(true);
 
-    const handleSignup = async (e: React.FormEvent) => {
-        e.preventDefault()
-        setError(null)
-        setIsLoading(true)
-        
         try {
-            await authContext.signup({ username, password })
-            navigate("/login")
+            await authContext.signup({ username: username.trim(), password });
+            navigate("/login", { state: { message: "Account created. Please sign in." } });
         } catch (err) {
-            const apiError = err as ApiError
-            const errorMessage = (apiError.data ? apiError.data : (apiError.message ? apiError.message : "Signup failed. Please try again.")) as string;
-            setError(errorMessage)
-            console.error("Signup failed:", err)
+            setError(resolveApiErrorMessage(err, "Signup failed. Please try again."));
         } finally {
-            setIsLoading(false)
+            setIsLoading(false);
         }
-    }
+    };
 
-  return (
-    <div className="w-full h-[calc(100vh-5rem)] flex items-center justify-center">
-      <div className="w-full max-w-md p-4 border shadow-lg">
-        <h1 className="text-3xl font-bold mb-8">Signup Page</h1>
-        <form onSubmit={handleSignup}>
-          <div className="mb-4 flex flex-row gap-2 items-center">
-            <label htmlFor="username">
-              Username:
-            </label>
-            <input
-              type="text"
-              id="username"
-              value={username}
-              className="p-2 border  flex-1"
-              required
-              onChange={(e) => setUsername(e.target.value)}
-            />
-          </div>
-          <div className="mb-4 flex flex-row gap-2 items-center">
-            <label htmlFor="password" className="flex">
-              Password:
-            </label>
-            <input
-              type="password"
-              id="password"
-              value={password}
-              required
-              className="p-2 border  flex-1"
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </div>
-          <button type="submit" disabled={isLoading} className="w-full bg-green-500 text-white font-bold text-xl p-2  disabled:bg-gray-400">
-            {isLoading ? "Signing up..." : "Signup"}
-          </button>
-        </form>
-        {error && <p style={{ color: "red" }}>{error}</p>}
-      </div>
-    </div>
-  )
+    return (
+        <div className="w-full h-[calc(100vh-5rem)] flex items-center justify-center">
+            <div className="w-full max-w-md p-4 border shadow-lg">
+                <h1 className="text-3xl font-bold mb-8">Signup Page</h1>
+                <form onSubmit={handleSignup}>
+                    <div className="mb-4 flex flex-row gap-2 items-center">
+                        <label htmlFor="username">Username:</label>
+                        <input
+                            type="text"
+                            id="username"
+                            value={username}
+                            className="p-2 border flex-1"
+                            autoComplete="username"
+                            required
+                            maxLength={100}
+                            onChange={(e) => setUsername(e.target.value)}
+                        />
+                    </div>
+                    <div className="mb-4 flex flex-row gap-2 items-center">
+                        <label htmlFor="password" className="flex">Password:</label>
+                        <input
+                            type="password"
+                            id="password"
+                            value={password}
+                            className="p-2 border flex-1"
+                            autoComplete="new-password"
+                            required
+                            onChange={(e) => setPassword(e.target.value)}
+                        />
+                    </div>
+                    {error && (
+                        <p role="alert" aria-live="polite" className="mb-4 text-sm text-red-600">
+                            {error}
+                        </p>
+                    )}
+                    <button
+                        type="submit"
+                        disabled={isLoading}
+                        className="w-full bg-green-500 text-white font-bold text-xl p-2 disabled:bg-gray-400"
+                    >
+                        {isLoading ? "Signing up..." : "Signup"}
+                    </button>
+                </form>
+            </div>
+        </div>
+    );
 }
 
 export default Signup;
