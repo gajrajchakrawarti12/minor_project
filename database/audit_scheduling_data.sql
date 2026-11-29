@@ -51,7 +51,6 @@ LEFT JOIN teachers t
   ON t.department_id = COALESCE(sd.department_id, b.department_id)
 LEFT JOIN teacher_specializations ts
   ON ts.teacher_id = t.id AND ts.subject_id = s.id
-WHERE ts.teacher_id IS NOT NULL
 GROUP BY b.id, b.name, d.abbreviation, s.id, s.name
 HAVING eligible_teacher_count = 0
 ORDER BY b.id, s.id;
