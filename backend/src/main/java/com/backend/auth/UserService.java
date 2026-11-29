@@ -44,7 +44,8 @@ public class UserService implements UserDetailsService {
         UserEntity userEntity = new UserEntity();
         userEntity.setUsername(user.getUsername());
         userEntity.setPassword(passwordEncoder.encode(user.getPassword()));
-        // Public signup must never allow a caller to assign privileged roles.\n        userEntity.setRole(UserRole.STUDENT);
+        // Public signup must never allow a caller to assign privileged roles.
+        userEntity.setRole(UserRole.STUDENT);
         try {
             userRepository.save(userEntity);
         } catch (Exception e) {
