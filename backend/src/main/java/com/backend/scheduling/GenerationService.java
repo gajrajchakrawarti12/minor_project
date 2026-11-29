@@ -63,6 +63,8 @@ public class GenerationService {
     private TimetableRepository timetableRepository;
     @Autowired
     private RoomRepository roomRepository;
+    @Autowired
+    private TimetableConstraintValidator timetableConstraintValidator;
 
     @Value("${app.timetable.max-generation-ms:90000}")
     private long maxGenerationMs;
@@ -103,6 +105,11 @@ public class GenerationService {
             }
 
             validateGeneratedUniqueness(generated, existingTimetables);
+            List<String> violations = timetableConstraintValidator.validate(generated);
+            if (!violations.isEmpty()) {
+                throw new InvalidRequestException("Generated timetable failed independent validation: "
+                        + String.join("; ", violations));
+            }
 
             return timetableRepository.saveAllAndFlush(generated)
                     .stream()
