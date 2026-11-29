@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { authContext } from "@/features/auth/authContext";
-import { getApiErrorMessage } from "@/shared/api/http";
+import { resolveApiErrorMessage } from "@/shared/lib/apiErrors";
 
 function Signup() {
     const [username, setUsername] = useState("");
@@ -38,7 +38,7 @@ function Signup() {
             await authContext.signup({ username: username.trim(), password });
             navigate("/login", { state: { message: "Account created. Please sign in." } });
         } catch (err) {
-            setError(getApiErrorMessage(err, "Signup failed. Please try again."));
+            setError(resolveApiErrorMessage(err, "Signup failed. Please try again."));
         } finally {
             setIsLoading(false);
         }
