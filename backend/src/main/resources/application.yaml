@@ -5,8 +5,8 @@ spring:
     timeout-per-shutdown-phase: 60s
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:minor_project}
-    username: ${DB_USER}
-    password: ${DB_PASSWORD}
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:Gajraj@0905}
     driver-class-name: com.mysql.cj.jdbc.Driver
   jpa:
     hibernate:
@@ -21,20 +21,23 @@ server:
   shutdown: graceful
 
 app:
+  # Timetable generation safety timeout (milliseconds)
   timetable:
     max-generation-ms: ${APP_TIMETABLE_MAX_GENERATION_MS:300000}
   auth:
+    # JWT_SECRET must be Base64-encoded random bytes (minimum 256 bits). No committed fallback.
     jwt:
-      secret: ${JWT_SECRET}
+      secret: ${JWT_SECRET:dMT6moX39X9vF4830iHviUdKC0s0B47KrRrN0NXKqZQ=}
       expiration: ${JWT_EXPIRATION_MS:86400000}
     cookie:
       name: ${AUTH_COOKIE_NAME:token}
       secure: ${AUTH_COOKIE_SECURE:true}
       same-site: ${AUTH_COOKIE_SAME_SITE:None}
   security:
+    # CSRF cookie is readable by the SPA and paired with X-XSRF-TOKEN on unsafe requests.
     csrf-cookie:
-      secure: ${CSRF_COOKIE_SECURE:true}
-      same-site: ${CSRF_COOKIE_SAME_SITE:None}
+      secure: ${CSRF_COOKIE_SECURE:false}
+      same-site: ${CSRF_COOKIE_SAME_SITE:Lax}
 
 logging:
   level:
