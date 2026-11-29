@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -33,7 +34,7 @@ public class UserController {
     @Value("${app.auth.cookie.same-site:None}")
     private String sameSite;
 
-    @Value("${app.auth.jwt-expiration-ms:900000}")
+    @Value("${app.auth.jwt.expiration:86400000}")
     private long jwtExpirationMs;
 
     @Autowired
@@ -41,6 +42,11 @@ public class UserController {
 
     @Autowired
     private AuthenticationManager authenticationManager;
+
+    @GetMapping("/csrf")
+    public ResponseEntity<Map<String, String>> csrf(CsrfToken csrfToken) {
+        return ResponseEntity.ok(Map.of("token", csrfToken.getToken()));
+    }
 
     @PostMapping("/signup")
     public ResponseEntity<UserResponseModel> signUpUser(@RequestBody UserRequestModel user) {
