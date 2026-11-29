@@ -350,3 +350,18 @@ SET @@SESSION.SQL_LOG_BIN = @MYSQLDUMP_TEMP_LOG_BIN;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
 -- Dump completed on 2026-04-08 12:13:50
+
+
+-- Cross-department teaching permissions: a row means teachers from
+-- teacher_department_id may teach subjects belonging to teaching_department_id.
+CREATE TABLE IF NOT EXISTS department_teaching_permissions (
+  teaching_department_id bigint NOT NULL,
+  teacher_department_id bigint NOT NULL,
+  PRIMARY KEY (teaching_department_id, teacher_department_id),
+  CONSTRAINT fk_teaching_permission_owner
+    FOREIGN KEY (teaching_department_id) REFERENCES departments (id) ON DELETE CASCADE,
+  CONSTRAINT fk_teaching_permission_provider
+    FOREIGN KEY (teacher_department_id) REFERENCES departments (id) ON DELETE CASCADE,
+  CONSTRAINT chk_no_self_teaching_permission
+    CHECK (teaching_department_id <> teacher_department_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

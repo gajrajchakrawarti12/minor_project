@@ -36,7 +36,7 @@ app:
   security:
     # CSRF cookie is readable by the SPA and paired with X-XSRF-TOKEN on unsafe requests.
     csrf-cookie:
-      secure: ${CSRF_COOKIE_SECURE:true}
+      secure: ${CSRF_COOKIE_SECURE:false}
       same-site: ${CSRF_COOKIE_SAME_SITE:Lax}
 
 logging:

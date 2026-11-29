@@ -21,7 +21,8 @@ final class SchedulingConstants {
     static final int TEACHER_LOAD_WEIGHT = 10;
     static final int ROOM_LOAD_WEIGHT = 5;
     static final int DAY_LOAD_WEIGHT = 4;
-    static final int FALLBACK_TEACHER_PENALTY = 20;
+    // Strongly prefer home-department faculty; cross-department faculty are used when needed.
+    static final int FALLBACK_TEACHER_PENALTY = 1_000_000;
     static final int TEACHER_SWITCH_PENALTY = 150;
     static final int GAP_PENALTY_WEIGHT = 12;
     static final int INTERNAL_HOLE_PENALTY = 4;
