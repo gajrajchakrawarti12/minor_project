@@ -109,3 +109,29 @@ cd frontend && npm install && npm run dev
 
 - JPA `ddl-auto=update` applies schema at runtime in dev.
 - `database/schema.sql` is a reference dump; prefer migrations for production.
+
+
+## Scheduling development and validation
+
+Run backend tests:
+
+```sh
+cd backend
+mvn test
+```
+
+Run the frontend production build:
+
+```sh
+cd frontend
+npm ci
+npm run build
+```
+
+The GitHub Actions workflow runs both checks on scheduling branches and pull requests.
+
+Before loading or benchmarking institutional scheduling data, run the read-only source-data audit in `database/audit_scheduling_data.sql`. The checked-in reference dump is incomplete for institution-scale acceptance; it currently contains six departments and twelve batches, not all thirteen departments.
+
+Scheduling design references:
+- [Architecture and generation flow](docs/ARCHITECTURE.md)
+- [CP-SAT algorithm, constraints and scalability plan](docs/ALGORITHM.md)

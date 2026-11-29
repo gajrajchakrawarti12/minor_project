@@ -22,6 +22,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.google.ortools.Loader;
 import com.google.ortools.sat.BoolVar;
@@ -51,6 +53,7 @@ import static com.backend.scheduling.SchedulingConstants.*;
 @Service
 public class GenerationService {
 
+    private static final Logger log = LoggerFactory.getLogger(GenerationService.class);
     private static final Map<Long, ReentrantLock> BATCH_LOCKS = new ConcurrentHashMap<>();
 
     @Autowired
@@ -63,9 +66,14 @@ public class GenerationService {
     private TimetableRepository timetableRepository;
     @Autowired
     private RoomRepository roomRepository;
+    @Autowired
+    private TimetableConstraintValidator timetableConstraintValidator;
 
     @Value("${app.timetable.max-generation-ms:90000}")
     private long maxGenerationMs;
+
+    @Value("${app.timetable.solver-workers:2}")
+    private int solverWorkers;
 
     // ================= MAIN METHOD =================
 
@@ -103,6 +111,11 @@ public class GenerationService {
             }
 
             validateGeneratedUniqueness(generated, existingTimetables);
+            List<String> violations = timetableConstraintValidator.validate(generated);
+            if (!violations.isEmpty()) {
+                throw new InvalidRequestException("Generated timetable failed independent validation: "
+                        + String.join("; ", violations));
+            }
 
             return timetableRepository.saveAllAndFlush(generated)
                     .stream()
@@ -415,6 +428,11 @@ public class GenerationService {
             optionsByTask.add(options);
         }
 
+        int candidateOptionCount = optionsByTask.stream().mapToInt(List::size).sum();
+        log.info("Building CP-SAT model: tasks={}, candidateOptions={}, batches={}",
+                tasks.size(), candidateOptionCount,
+                tasks.stream().map(task -> task.getBatch().getId()).distinct().count());
+
         CpModel model = new CpModel();
         Map<String, List<BoolVar>> resourceSlotVars = new HashMap<>();
         Map<String, List<BoolVar>> subjectDayVars = new HashMap<>();
@@ -508,10 +526,13 @@ public class GenerationService {
         CpSolver solver = new CpSolver();
         solver.getParameters().setMaxTimeInSeconds(
                 Math.max(0.001, (deadlineNanos - System.nanoTime()) / 1_000_000_000.0));
-        solver.getParameters().setNumSearchWorkers(Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
+        solver.getParameters().setNumSearchWorkers(Math.max(1, solverWorkers));
         CpSolverStatus status = solver.solve(model);
+        log.info("CP-SAT result: status={}, tasks={}, candidateOptions={}, branches={}, conflicts={}, wallTimeSeconds={}",
+                status, tasks.size(), candidateOptionCount, solver.numBranches(), solver.numConflicts(), solver.wallTime());
 
         if (status != CpSolverStatus.OPTIMAL && status != CpSolverStatus.FEASIBLE) {
+            log.warn("CP-SAT did not find a feasible timetable; status={}", status);
             return null;
         }
 
