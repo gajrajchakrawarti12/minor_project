@@ -43,6 +43,7 @@ SELECT b.id AS batch_id, b.name AS batch_name, d.abbreviation AS batch_departmen
        s.id AS subject_id, s.name AS subject_name,
        COUNT(DISTINCT t.id) AS eligible_teacher_count
 FROM batches b
+JOIN departments d ON d.id = b.department_id
 JOIN batch_subjects bs ON bs.batches_id = b.id
 JOIN subjects s ON s.id = bs.subject_id
 LEFT JOIN subject_departments sd ON sd.subject_id = s.id
