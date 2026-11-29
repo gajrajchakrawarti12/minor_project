@@ -42,4 +42,11 @@ public class DepartmentEntity {
             joinColumns = @JoinColumn(name = "teaching_department_id"),
             inverseJoinColumns = @JoinColumn(name = "teacher_department_id"))
     private Set<DepartmentEntity> allowedTeacherDepartments = new HashSet<>();
+
+    // Preserve the original three-argument constructor used by existing fixtures.
+    public DepartmentEntity(Long id, String name, String abbreviation) {
+        this.id = id;
+        this.name = name;
+        this.abbreviation = abbreviation;
+    }
 }
