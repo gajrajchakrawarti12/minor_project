@@ -44,11 +44,11 @@ public class UserService implements UserDetailsService {
         UserEntity userEntity = new UserEntity();
         userEntity.setUsername(user.getUsername());
         userEntity.setPassword(passwordEncoder.encode(user.getPassword()));
-        userEntity.setRole(UserRole.fromInput(user.getRole()));
+        // Public signup must never allow a caller to assign privileged roles.\n        userEntity.setRole(UserRole.STUDENT);
         try {
             userRepository.save(userEntity);
         } catch (Exception e) {
-            throw new UserAlreadyExistsException("Error saving user: " + e.getMessage());
+            throw new UserAlreadyExistsException("Unable to create account");
         }
         return new UserResponseModel(userEntity.getUsername(), userEntity.getRole().name());
     }
