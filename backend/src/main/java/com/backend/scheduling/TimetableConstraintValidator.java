@@ -175,6 +175,8 @@ public class TimetableConstraintValidator {
             List<TimetableEntity> entries,
             Set<String> violations) {
         List<TimetableEntity> sorted = entries.stream()
+                .filter(row -> row.getTimeSlot().getStartTime() != null
+                        && row.getTimeSlot().getEndTime() != null)
                 .sorted(Comparator.comparing(row -> row.getTimeSlot().getStartTime()))
                 .toList();
 
@@ -203,7 +205,9 @@ public class TimetableConstraintValidator {
     private int countPracticalRuns(List<TimetableEntity> entries, Set<String> violations) {
         Map<PracticalKey, List<TimetableEntity>> byPractical = new HashMap<>();
         for (TimetableEntity entry : entries) {
-            if (!entry.getRoom().isLab()) {
+            if (!entry.getRoom().isLab()
+                    || entry.getTimeSlot().getStartTime() == null
+                    || entry.getTimeSlot().getEndTime() == null) {
                 continue;
             }
             PracticalKey key = new PracticalKey(
@@ -218,8 +222,13 @@ public class TimetableConstraintValidator {
         int runs = 0;
         for (List<TimetableEntity> practicalEntries : byPractical.values()) {
             List<TimetableEntity> sorted = practicalEntries.stream()
+                    .filter(row -> row.getTimeSlot().getStartTime() != null
+                            && row.getTimeSlot().getEndTime() != null)
                     .sorted(Comparator.comparing(row -> row.getTimeSlot().getStartTime()))
                     .toList();
+            if (sorted.isEmpty()) {
+                continue;
+            }
             int runLength = 0;
             LocalTime previousEnd = null;
             for (TimetableEntity entry : sorted) {
