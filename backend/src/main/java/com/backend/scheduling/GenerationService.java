@@ -85,6 +85,7 @@ public class GenerationService {
                 throw new RuntimeException("Missing required data");
             }
 
+            validateConfiguredSlots(slots);
             validateDaySessionFeasibility(batches, slots);
 
             timetableRepository.deleteByBatch_IdIn(request.getBatchIds());
@@ -1314,6 +1315,44 @@ public class GenerationService {
         }
 
         return Math.max(MIN_BRANCHING_OPTIONS, Math.min(MAX_BRANCHING_OPTIONS, baseLimit));
+    }
+
+    private void validateConfiguredSlots(List<TimeSlotEntity> slots) {
+        Map<LocalTime, LocalTime> validPeriods = Map.of(
+                LocalTime.of(10, 30), LocalTime.of(11, 30),
+                LocalTime.of(11, 30), LocalTime.of(12, 30),
+                LocalTime.of(12, 30), LocalTime.of(13, 30),
+                LocalTime.of(14, 30), LocalTime.of(15, 30),
+                LocalTime.of(15, 30), LocalTime.of(16, 30),
+                LocalTime.of(16, 30), LocalTime.of(17, 30));
+        Map<String, Set<LocalTime>> startsByDay = new HashMap<>();
+
+        for (TimeSlotEntity slot : slots) {
+            String day = normalizeDay(slot.getDay());
+            if (!DAY_ORDER.containsKey(day)) {
+                throw new InvalidRequestException(
+                        "Invalid timetable slot day '" + slot.getDay()
+                                + "'. Only Monday through Friday are allowed.");
+            }
+
+            LocalTime expectedEnd = validPeriods.get(slot.getStartTime());
+            if (expectedEnd == null || !expectedEnd.equals(slot.getEndTime())) {
+                throw new InvalidRequestException(
+                        "Invalid time slot on " + day + ": " + slot.getStartTime() + "-"
+                                + slot.getEndTime()
+                                + ". Use the institution's configured one-hour periods and lunch break.");
+            }
+
+            startsByDay.computeIfAbsent(day, ignored -> new HashSet<>()).add(slot.getStartTime());
+        }
+
+        for (String day : DAY_ORDER.keySet()) {
+            if (startsByDay.getOrDefault(day, Set.of()).size() != validPeriods.size()) {
+                throw new InvalidRequestException(
+                        "Timetable configuration for " + day
+                                + " must contain all six institution periods.");
+            }
+        }
     }
 
     private void validateDaySessionFeasibility(List<BatchEntity> batches, List<TimeSlotEntity> slots) {
