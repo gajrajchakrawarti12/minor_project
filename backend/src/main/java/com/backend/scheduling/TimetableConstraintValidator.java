@@ -48,6 +48,7 @@ public class TimetableConstraintValidator {
         Map<SlotKey, List<TimetableEntity>> bySlot = new HashMap<>();
         Map<BatchDayKey, List<TimetableEntity>> byBatchDay = new HashMap<>();
         Map<BatchSubjectDayKey, List<TimetableEntity>> byBatchSubjectDay = new HashMap<>();
+        Map<BatchSubjectKey, Set<Long>> teachersByBatchSubject = new HashMap<>();
 
         for (TimetableEntity entry : entries) {
             if (entry == null || entry.getBatch() == null || entry.getSubject() == null
@@ -77,6 +78,8 @@ public class TimetableConstraintValidator {
             byBatchDay.computeIfAbsent(new BatchDayKey(batchId, day), ignored -> new ArrayList<>()).add(entry);
             byBatchSubjectDay.computeIfAbsent(
                     new BatchSubjectDayKey(batchId, subjectId, day), ignored -> new ArrayList<>()).add(entry);
+            teachersByBatchSubject.computeIfAbsent(new BatchSubjectKey(batchId, subjectId), ignored -> new HashSet<>())
+                    .add(teacherId);
 
             validateTeacherEligibility(entry, violations);
             validateRoomType(entry, violations);
@@ -102,6 +105,13 @@ public class TimetableConstraintValidator {
             }
             validateRoomContinuity(group.getKey(), dayEntries, violations);
             validatePracticalDailyLimit(group.getKey(), dayEntries, violations);
+        }
+
+        for (Map.Entry<BatchSubjectKey, Set<Long>> group : teachersByBatchSubject.entrySet()) {
+            if (group.getValue().size() > 1) {
+                violations.add("Batch " + group.getKey().batchId() + " uses multiple teachers for subject "
+                        + group.getKey().subjectId() + "; one teacher must handle the batch-subject for the week.");
+            }
         }
 
         for (Map.Entry<BatchSubjectDayKey, List<TimetableEntity>> group : byBatchSubjectDay.entrySet()) {
@@ -257,6 +267,9 @@ public class TimetableConstraintValidator {
     }
 
     private record BatchDayKey(Long batchId, String day) {
+    }
+
+    private record BatchSubjectKey(Long batchId, Long subjectId) {
     }
 
     private record BatchSubjectDayKey(Long batchId, Long subjectId, String day) {
