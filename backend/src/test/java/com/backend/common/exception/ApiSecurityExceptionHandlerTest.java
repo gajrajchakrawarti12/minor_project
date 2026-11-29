@@ -12,10 +12,13 @@ import org.springframework.security.web.csrf.MissingCsrfTokenException;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 
 class ApiSecurityExceptionHandlerTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+    private final ObjectMapper objectMapper = new ObjectMapper()
+            .findAndRegisterModules()
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     private final ApiSecurityExceptionHandler handler = new ApiSecurityExceptionHandler(objectMapper);
 
     @Test
