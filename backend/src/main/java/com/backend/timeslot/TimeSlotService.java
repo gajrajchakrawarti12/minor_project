@@ -3,6 +3,7 @@ package com.backend.timeslot;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,7 +18,15 @@ import com.backend.common.exception.ResourceNotFoundException;
 public class TimeSlotService {
 
     private static final Set<String> ALLOWED_DAYS = Set.of(
-            "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY");
+            "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY");
+
+    private static final Map<LocalTime, LocalTime> ALLOWED_PERIODS = Map.of(
+            LocalTime.of(10, 30), LocalTime.of(11, 30),
+            LocalTime.of(11, 30), LocalTime.of(12, 30),
+            LocalTime.of(12, 30), LocalTime.of(13, 30),
+            LocalTime.of(14, 30), LocalTime.of(15, 30),
+            LocalTime.of(15, 30), LocalTime.of(16, 30),
+            LocalTime.of(16, 30), LocalTime.of(17, 30));
 
     @Autowired
     private TimeSlotRepository timeSlotRepository;
@@ -36,6 +45,7 @@ public class TimeSlotService {
         String normalizedDay = normalizeDay(request.getDay());
         validateTimeRange(request.getStartTime(), request.getEndTime());
         validateUnique(normalizedDay, request.getStartTime(), request.getEndTime(), null);
+        validateNoOverlap(normalizedDay, request.getStartTime(), request.getEndTime(), null);
 
         TimeSlotEntity entity = new TimeSlotEntity();
         entity.setDay(normalizedDay);
@@ -57,6 +67,7 @@ public class TimeSlotService {
         String normalizedDay = normalizeDay(request.getDay());
         validateTimeRange(request.getStartTime(), request.getEndTime());
         validateUnique(normalizedDay, request.getStartTime(), request.getEndTime(), id);
+        validateNoOverlap(normalizedDay, request.getStartTime(), request.getEndTime(), id);
 
         existing.setDay(normalizedDay);
         existing.setStartTime(request.getStartTime());
@@ -78,8 +89,29 @@ public class TimeSlotService {
     }
 
     private void validateTimeRange(LocalTime startTime, LocalTime endTime) {
-        if (startTime != null && endTime != null && !startTime.isBefore(endTime)) {
-            throw new InvalidRequestException("start_time must be earlier than end_time");
+        if (startTime == null || endTime == null) {
+            return;
+        }
+        LocalTime expectedEnd = ALLOWED_PERIODS.get(startTime);
+        if (expectedEnd == null || !expectedEnd.equals(endTime)) {
+            throw new InvalidRequestException(
+                    "Time slot must match one of the institution's one-hour periods; "
+                            + "valid periods are 10:30-11:30, 11:30-12:30, 12:30-13:30, "
+                            + "14:30-15:30, 15:30-16:30, and 16:30-17:30");
+        }
+    }
+
+    private void validateNoOverlap(String day, LocalTime startTime, LocalTime endTime, Long currentId) {
+        for (TimeSlotEntity slot : timeSlotRepository.findAll()) {
+            if (currentId != null && currentId.equals(slot.getId())) {
+                continue;
+            }
+            if (day.equalsIgnoreCase(slot.getDay())
+                    && startTime.isBefore(slot.getEndTime())
+                    && slot.getStartTime().isBefore(endTime)) {
+                throw new InvalidRequestException(
+                        "Time slot overlaps an existing slot on " + day);
+            }
         }
     }
 

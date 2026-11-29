@@ -20,7 +20,7 @@ public class TimeSlotRequestModel {
 
     @NotBlank(message = "Day is required")
     @Pattern(
-            regexp = "(?i)^(monday|tuesday|wednesday|thursday|friday|saturday|sunday)$",
+            regexp = "(?i)^(monday|tuesday|wednesday|thursday|friday)$",
             message = "Day must be a valid weekday")
     private String day;
 
