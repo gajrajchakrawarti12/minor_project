@@ -1,0 +1,37 @@
+spring:
+  application:
+    name: backend
+  lifecycle:
+    timeout-per-shutdown-phase: 60s
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:minor_project}
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:password}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+
+server:
+  port: 8081
+  shutdown: graceful
+
+app:
+  timetable:
+    max-generation-ms: ${APP_TIMETABLE_MAX_GENERATION_MS:300000}
+  auth:
+    jwt:
+      secret: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      expiration: ${JWT_EXPIRATION_MS:86400000}
+    cookie:
+      name: ${AUTH_COOKIE_NAME:token}
+      secure: ${AUTH_COOKIE_SECURE:false}
+      same-site: ${AUTH_COOKIE_SAME_SITE:Lax}
+  security:
+    csrf-cookie:
+      secure: false
+      same-site: Lax
+
+logging:
+  level:
+    com.backend.scheduling.GenerationService: DEBUG
