@@ -90,7 +90,7 @@ Rows outside the requested batch set are loaded as occupied resources. New assig
 
 ## Objective function
 
-The current CP-SAT model minimizes the sum of candidate scores. Candidate scores are assembled from balancing and preference terms such as teacher load, room load, day load, gaps and continuity-related preferences.
+The current CP-SAT model minimizes the sum of candidate scores. Candidate scores include balancing and compatibility terms such as teacher load, room load, day load, gaps, teacher consistency and compatibility with already occupied timetable rows.
 
 These are soft objectives. They must never override the hard constraints above. Optimization weights should be tuned only after correctness tests pass.
 
