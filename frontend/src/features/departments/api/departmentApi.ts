@@ -26,3 +26,18 @@ export const updateDepartment = async (id: number, payload: DepartmentPayload): 
 export const deleteDepartment = async (id: number): Promise<void> => {
   return del<void>(`/departments/${id}`);
 };
+
+
+export const getTeachingPermissions = async (departmentId: number): Promise<Department[]> => {
+  return get<Department[]>(`/departments/${departmentId}/teaching-permissions`);
+};
+
+export const updateTeachingPermissions = async (
+  departmentId: number,
+  teacherDepartmentIds: number[],
+): Promise<Department[]> => {
+  return put<Department[], number[]>(
+    `/departments/${departmentId}/teaching-permissions`,
+    teacherDepartmentIds,
+  );
+};

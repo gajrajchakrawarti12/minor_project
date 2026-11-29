@@ -6,6 +6,8 @@ import {
     deleteDepartment,
     listDepartments,
     updateDepartment,
+    getTeachingPermissions,
+    updateTeachingPermissions,
     type Department,
 } from "./api/departmentApi";
 
@@ -43,6 +45,9 @@ function DepartmentsPage() {
     
     const [departments, setDepartments] = useState<Department[]>([]);
     const [selectedDepartmentId, setSelectedDepartmentId] = useState<number | null>(null);
+    const [allowedTeacherDepartmentIds, setAllowedTeacherDepartmentIds] = useState<number[]>([]);
+    const [permissionsLoading, setPermissionsLoading] = useState(false);
+    const [permissionsSaving, setPermissionsSaving] = useState(false);
 
     const [formState, setFormState] = useState<FormState>(initialFormState);
 
@@ -128,6 +133,34 @@ function DepartmentsPage() {
         clearMessages();
     };
 
+    const loadTeachingPermissions = async (departmentId: number) => {
+        setPermissionsLoading(true);
+        try {
+            const allowed = await getTeachingPermissions(departmentId);
+            setAllowedTeacherDepartmentIds(allowed.map((department) => department.id));
+        } catch (err) {
+            setError(resolveApiErrorMessage(err, "Failed to load cross-department permissions."));
+            setAllowedTeacherDepartmentIds([]);
+        } finally {
+            setPermissionsLoading(false);
+        }
+    };
+
+    const handleSaveTeachingPermissions = async () => {
+        if (selectedDepartmentId === null) return;
+        setPermissionsSaving(true);
+        clearMessages();
+        try {
+            const saved = await updateTeachingPermissions(selectedDepartmentId, allowedTeacherDepartmentIds);
+            setAllowedTeacherDepartmentIds(saved.map((department) => department.id));
+            setSuccessMessage("Cross-department teaching permissions saved.");
+        } catch (err) {
+            setError(resolveApiErrorMessage(err, "Failed to save cross-department permissions."));
+        } finally {
+            setPermissionsSaving(false);
+        }
+    };
+
     const handleSelectDepartment = (
         department: Department,
     ) => {
@@ -139,6 +172,8 @@ function DepartmentsPage() {
         });
 
         setIsEditing(true);
+        setAllowedTeacherDepartmentIds([]);
+        void loadTeachingPermissions(department.id);
 
         clearMessages();
     };
@@ -311,6 +346,59 @@ function DepartmentsPage() {
                     <div className="mb-4  border border-green-200 bg-green-50 px-4 py-3 text-green-600">
                         {successMessage}
                     </div>
+                )}
+
+                {selectedDepartment && (
+                    <section className="mb-6 border bg-white p-6 shadow-sm">
+                        <div className="mb-2">
+                            <h2 className="text-lg font-semibold text-gray-900">
+                                Cross-Department Teaching Permissions
+                            </h2>
+                            <p className="mt-1 text-sm text-gray-500">
+                                Select departments allowed to provide qualified teachers for {selectedDepartment.name}.
+                                Teachers from this department remain the first preference.
+                            </p>
+                        </div>
+
+                        {permissionsLoading ? (
+                            <p className="py-3 text-sm text-gray-500">Loading permissions...</p>
+                        ) : (
+                            <div className="grid grid-cols-1 gap-3 py-3 sm:grid-cols-2 lg:grid-cols-3">
+                                {sortedDepartments
+                                    .filter((department) => department.id !== selectedDepartment.id)
+                                    .map((department) => (
+                                        <label key={department.id} className="flex items-center gap-2 text-sm text-gray-700">
+                                            <input
+                                                type="checkbox"
+                                                checked={allowedTeacherDepartmentIds.includes(department.id)}
+                                                onChange={(event) => {
+                                                    setAllowedTeacherDepartmentIds((current) =>
+                                                        event.target.checked
+                                                            ? [...current, department.id]
+                                                            : current.filter((id) => id !== department.id),
+                                                    );
+                                                }}
+                                                disabled={permissionsSaving}
+                                                className="h-4 w-4 rounded border-gray-300"
+                                            />
+                                            <span>{department.name} ({department.abbreviation})</span>
+                                        </label>
+                                    ))}
+                                {sortedDepartments.length <= 1 && (
+                                    <p className="text-sm text-gray-500">Create another department to configure cross-department teaching.</p>
+                                )}
+                            </div>
+                        )}
+
+                        <button
+                            type="button"
+                            onClick={handleSaveTeachingPermissions}
+                            disabled={permissionsLoading || permissionsSaving}
+                            className="mt-2 bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {permissionsSaving ? "Saving..." : "Save Teaching Permissions"}
+                        </button>
+                    </section>
                 )}
 
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
