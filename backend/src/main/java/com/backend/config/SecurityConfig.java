@@ -2,6 +2,7 @@ package com.backend.config;
 
 import java.util.Arrays;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -17,6 +18,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.web.cors.CorsConfiguration;
 
 import com.backend.auth.JwtFilter;
@@ -25,6 +27,12 @@ import com.backend.auth.JwtFilter;
 @EnableWebSecurity
 public class SecurityConfig {
 
+    @Value("${app.security.csrf-cookie.secure:true}")
+    private boolean csrfCookieSecure;
+
+    @Value("${app.security.csrf-cookie.same-site:None}")
+    private String csrfCookieSameSite;
+
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
@@ -32,17 +40,30 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http, JwtFilter jwtFilter) throws Exception {
+        CookieCsrfTokenRepository csrfTokenRepository = CookieCsrfTokenRepository.withHttpOnlyFalse();
+        csrfTokenRepository.setCookieCustomizer(cookie -> cookie
+                .path("/")
+                .secure(csrfCookieSecure)
+                .sameSite(csrfCookieSameSite));
+
         return http
-                .csrf(customizer -> customizer.disable())
+                .csrf(csrf -> csrf
+                        .csrfTokenRepository(csrfTokenRepository)
+                        .csrfTokenRequestHandler(new SpaCsrfTokenRequestHandler()))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/signup", "/api/auth/login", "/api/auth/logout", "/error")
+                        .requestMatchers("/api/auth/csrf", "/api/auth/signup", "/api/auth/login",
+                                "/api/auth/logout", "/error")
                         .permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/timetables/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/teachers/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/rooms/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/subjects/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/batches/**").permitAll()
-
+                        // Only administrators may mutate university and timetable data.
+                        .requestMatchers(HttpMethod.POST, "/api/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/api/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .sessionManagement(customizer -> customizer.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .cors(customizer -> customizer.configurationSource(request -> {
@@ -57,13 +78,10 @@ public class SecurityConfig {
 
                     cors.setAllowedHeaders(Arrays.asList(
                             "Content-Type",
-                            "Authorization"));
+                            "Authorization",
+                            "X-XSRF-TOKEN"));
 
                     cors.setAllowCredentials(true);
-
-                    cors.setExposedHeaders(Arrays.asList(
-                            "Set-Cookie"));
-
                     return cors;
                 }))
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class)
@@ -82,5 +100,4 @@ public class SecurityConfig {
     public AuthenticationManager authenticationManager(AuthenticationConfiguration config) throws Exception {
         return config.getAuthenticationManager();
     }
-
 }

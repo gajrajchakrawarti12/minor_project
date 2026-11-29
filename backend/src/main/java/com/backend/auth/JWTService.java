@@ -1,6 +1,6 @@
 package com.backend.auth;
 
-import java.security.Key;
+import java.util.Base64;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
@@ -19,19 +19,23 @@ import io.jsonwebtoken.security.Keys;
 @Service
 public class JWTService {
 
-    // Secret key for signing the JWT
-    @Value("${app.auth.jwt.secret}")
-    private String SECRET_KEY;
+    private final SecretKey signingKey;
+    private final long jwtExpirationMs;
 
-    @Value("${app.auth.jwt.expiration:86400000}") // Default to 24 hours if not set
-    private long jwtExpirationMs;
-    
-    // Method to get the signing key
-    private Key getKey() {
-        return Keys.hmacShaKeyFor(SECRET_KEY.getBytes());
+    public JWTService(
+            @Value("${app.auth.jwt.secret}") String jwtSecret,
+            @Value("${app.auth.jwt.expiration:86400000}") long jwtExpirationMs) {
+        try {
+            byte[] keyBytes = Base64.getDecoder().decode(jwtSecret);
+            this.signingKey = Keys.hmacShaKeyFor(keyBytes);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalStateException(
+                    "JWT_SECRET must be Base64-encoded and contain at least 32 random bytes",
+                    exception);
+        }
+        this.jwtExpirationMs = jwtExpirationMs;
     }
 
-    // Token generation method
     public String generateToken(String username) {
         Map<String, Object> claims = new HashMap<>();
 
@@ -39,14 +43,13 @@ public class JWTService {
                 .claims()
                 .add(claims)
                 .subject(username)
-                .issuedAt(new Date(System.currentTimeMillis()))
+                .issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + jwtExpirationMs))
                 .and()
-                .signWith(getKey())
+                .signWith(signingKey)
                 .compact();
     }
 
-    // Token validation method & check expiration
     public boolean validateToken(String token) {
         try {
             if (token == null || token.isBlank()) {
@@ -54,11 +57,11 @@ public class JWTService {
             }
 
             Jwts.parser()
-                .verifyWith((SecretKey) getKey())
-                .build()
-                .parseSignedClaims(token);
+                    .verifyWith(signingKey)
+                    .build()
+                    .parseSignedClaims(token);
             return true;
-        } catch (JwtException | IllegalArgumentException e) {
+        } catch (JwtException | IllegalArgumentException exception) {
             return false;
         }
     }
@@ -74,7 +77,7 @@ public class JWTService {
 
     private Claims extractAllClaims(String token) {
         return Jwts.parser()
-                .verifyWith((SecretKey) getKey())
+                .verifyWith(signingKey)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();

@@ -48,11 +48,31 @@ Java package layout by domain (not a single `models` folder):
 ## Quick start
 
 1. Create database `minor_project` (or set `DB_NAME`).
-2. Configure env vars (optional; defaults in `application.properties`):
+2. Configure environment variables before starting the backend. `DB_USER`, `DB_PASSWORD`, and `JWT_SECRET` are required; there are no committed credential fallbacks.
 
-   - `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`
-   - `JWT_SECRET`
+   - `DB_HOST`, `DB_PORT`, `DB_NAME` (default to localhost:3306/minor_project)
+   - `DB_USER`, `DB_PASSWORD` (required; use a dedicated least-privilege database account)
+   - `JWT_SECRET` (required; Base64-encoded random key of at least 32 bytes)
+   - `JWT_EXPIRATION_MS` (defaults to 24 hours)
+   - `AUTH_COOKIE_SECURE`, `AUTH_COOKIE_SAME_SITE` (production defaults: `true`, `None`)
+   - `CSRF_COOKIE_SECURE`, `CSRF_COOKIE_SAME_SITE` (production defaults: `true`, `None`)
    - `APP_TIMETABLE_MAX_GENERATION_MS` (timetable generation timeout)
+
+   Generate a new signing key; do not reuse the key previously committed to this repository:
+
+   ```sh
+   export JWT_SECRET="$(openssl rand -base64 32)"
+   ```
+
+   For local HTTP development only, set both auth and CSRF cookies to non-secure Lax cookies:
+   `AUTH_COOKIE_SECURE=false`, `AUTH_COOKIE_SAME_SITE=Lax`,
+   `CSRF_COOKIE_SECURE=false`, and `CSRF_COOKIE_SAME_SITE=Lax`.
+   Never use these local settings in production.
+
+   The SPA fetches `GET /api/auth/csrf` before sending a state-changing request and
+   includes the returned token in `X-XSRF-TOKEN`. Other API clients must do the same.
+   Public signup always creates a `STUDENT`; privileged roles must be provisioned
+   through a trusted administrative process. API write operations require `ROLE_ADMIN`.
 
 3. From repo root:
 
