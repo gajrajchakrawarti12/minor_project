@@ -72,7 +72,7 @@ Java package layout by domain (not a single `models` folder):
    The SPA fetches `GET /api/auth/csrf` before sending a state-changing request and
    includes the returned token in `X-XSRF-TOKEN`. Other API clients must do the same.
    Public signup always creates a `STUDENT`; privileged roles must be provisioned
-   through a trusted administrative process.
+   through a trusted administrative process. API write operations require `ROLE_ADMIN`.
 
 3. From repo root:
 
