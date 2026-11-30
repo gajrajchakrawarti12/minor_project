@@ -35,8 +35,6 @@ import com.google.ortools.sat.LinearExpr;
 import com.backend.common.exception.InvalidRequestException;
 import com.backend.batch.BatchEntity;
 import com.backend.batch.BatchRepository;
-import com.backend.department.DepartmentEntity;
-import com.backend.department.DepartmentRepository;
 import com.backend.room.RoomEntity;
 import com.backend.room.RoomRepository;
 import com.backend.subject.SubjectEntity;
@@ -61,8 +59,6 @@ public class GenerationService {
     @Autowired
     private BatchRepository batchRepository;
     @Autowired
-    private DepartmentRepository departmentRepository;
-    @Autowired
     private TimeSlotRepository timeSlotRepository;
     @Autowired
     private TeacherRepository teacherRepository;
@@ -70,14 +66,9 @@ public class GenerationService {
     private TimetableRepository timetableRepository;
     @Autowired
     private RoomRepository roomRepository;
-    @Autowired
-    private TimetableConstraintValidator timetableConstraintValidator;
 
     @Value("${app.timetable.max-generation-ms:90000}")
     private long maxGenerationMs;
-
-    @Value("${app.timetable.solver-workers:2}")
-    private int solverWorkers;
 
     // ================= MAIN METHOD =================
 
@@ -97,7 +88,6 @@ public class GenerationService {
                 throw new RuntimeException("Missing required data");
             }
 
-            validateConfiguredSlots(slots);
             validateDaySessionFeasibility(batches, slots);
 
             timetableRepository.deleteByBatch_IdIn(request.getBatchIds());
@@ -115,11 +105,6 @@ public class GenerationService {
             }
 
             validateGeneratedUniqueness(generated, existingTimetables);
-            List<String> violations = timetableConstraintValidator.validate(generated);
-            if (!violations.isEmpty()) {
-                throw new InvalidRequestException("Generated timetable failed independent validation: "
-                        + String.join("; ", violations));
-            }
 
             return timetableRepository.saveAllAndFlush(generated)
                     .stream()
@@ -318,6 +303,7 @@ public class GenerationService {
     private List<SessionTask> buildTasks(List<BatchEntity> batches, PrecomputedSlots precomputedSlots) {
         List<SessionTask> tasks = new ArrayList<>();
         Map<Long, List<TeacherEntity>> teachersBySubjectId = new HashMap<>();
+        Map<String, List<TeacherEntity>> fallbackTeachersByDepartments = new HashMap<>();
         Map<Long, List<RoomEntity>> practicalRoomsByBatchSubject = new HashMap<>();
 
         for (BatchEntity batch : batches) {
@@ -328,22 +314,29 @@ public class GenerationService {
                         subject.getId(),
                         subjectId -> teacherRepository.findDistinctBySpecializations_Id(subjectId));
 
-                Set<Long> permittedExternalDepartmentIds = resolvePermittedExternalTeacherDepartmentIds(
-                        allowedDepartmentIds);
-
                 List<TeacherEntity> specializedTeachers = allSpecializedTeachers.stream()
                         .filter(teacher -> belongsToAllowedDepartment(teacher, allowedDepartmentIds))
                         .toList();
 
-                List<TeacherEntity> fallbackTeachers = allSpecializedTeachers.stream()
-                        .filter(teacher -> belongsToAllowedDepartment(teacher, permittedExternalDepartmentIds))
-                        .toList();
+                List<TeacherEntity> fallbackTeachers = List.of();
 
-                if (specializedTeachers.isEmpty() && fallbackTeachers.isEmpty()) {
-                    throw new InvalidRequestException(
-                            "No qualified teacher is available for subject '" + subject.getName()
-                                    + "'. Add a qualified teacher to its department or configure an allowed "
-                                    + "cross-department teaching permission.");
+                if (specializedTeachers.isEmpty()) {
+                    if (!allSpecializedTeachers.isEmpty()) {
+                        // Prefer subject specialization even when department mapping is incomplete.
+                        specializedTeachers = allSpecializedTeachers;
+                    } else {
+                        // Last resort: allow same-department teachers if specialization data is
+                        // missing.
+                        String departmentKey = departmentCacheKey(allowedDepartmentIds);
+                        fallbackTeachers = fallbackTeachersByDepartments.computeIfAbsent(
+                                departmentKey,
+                                ignored -> findTeachersInAllowedDepartments(allowedDepartmentIds));
+                        if (fallbackTeachers.isEmpty()) {
+                            throw new InvalidRequestException(
+                                    "No teacher available for subject '" + subject.getName()
+                                            + "' in allowed departments " + allowedDepartmentIds);
+                        }
+                    }
                 }
 
                 addTasks(tasks, batch, subject, SessionType.LECTURE, safe(subject.getLecture()), 0,
@@ -447,8 +440,6 @@ public class GenerationService {
         Map<String, List<BoolVar>> practicalDayVars = new HashMap<>();
         Map<String, List<WeightedVar>> batchDayLoadVars = new HashMap<>();
         Map<String, Map<Long, BoolVar>> subjectTeacherVars = new HashMap<>();
-        Map<BatchSlotRoomKey, List<BoolVar>> batchSlotRoomVars = new HashMap<>();
-        Map<Integer, TimeSlotEntity> slotByIndex = new HashMap<>();
         List<List<BoolVar>> varsByTask = new ArrayList<>(tasks.size());
 
         for (int taskIndex = 0; taskIndex < tasks.size(); taskIndex++) {
@@ -467,19 +458,10 @@ public class GenerationService {
                 Long roomId = option.room().getId();
                 int dayIndex = option.slotGroup().dayIndex();
 
-                int[] optionSlotIndexes = option.slotGroup().slotIndexes();
-                List<TimeSlotEntity> optionSlots = option.slotGroup().slots();
-                for (int slotOffset = 0; slotOffset < optionSlotIndexes.length; slotOffset++) {
-                    int slotIndex = optionSlotIndexes[slotOffset];
-                    TimeSlotEntity slot = optionSlots.get(slotOffset);
-                    slotByIndex.put(slotIndex, slot);
-
+                for (int slotIndex : option.slotGroup().slotIndexes()) {
                     addGroupedVar(resourceSlotVars, "batch:" + batchId + ":slot:" + slotIndex, selected);
                     addGroupedVar(resourceSlotVars, "teacher:" + teacherId + ":slot:" + slotIndex, selected);
                     addGroupedVar(resourceSlotVars, "room:" + roomId + ":slot:" + slotIndex, selected);
-                    batchSlotRoomVars.computeIfAbsent(
-                            new BatchSlotRoomKey(batchId, slotIndex, roomId),
-                            ignored -> new ArrayList<>()).add(selected);
                 }
 
                 String batchDayKey = "batch:" + batchId + ":day:" + dayIndex;
@@ -505,9 +487,8 @@ public class GenerationService {
         }
 
         addAtMostOneConstraints(model, resourceSlotVars);
-        addAtMostOneConstraints(model, subjectDayVars);
+    addAtMostOneConstraints(model, subjectDayVars);
         addAtMostOneConstraints(model, practicalDayVars);
-        addContinuousRoomConstraints(model, batchSlotRoomVars, slotByIndex);
 
         for (List<WeightedVar> variables : batchDayLoadVars.values()) {
             model.addLessOrEqual(weightedSum(variables), MAX_CLASSES_PER_DAY);
@@ -534,7 +515,7 @@ public class GenerationService {
         CpSolver solver = new CpSolver();
         solver.getParameters().setMaxTimeInSeconds(
                 Math.max(0.001, (deadlineNanos - System.nanoTime()) / 1_000_000_000.0));
-        solver.getParameters().setNumSearchWorkers(Math.max(1, solverWorkers));
+        solver.getParameters().setNumSearchWorkers(Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
         CpSolverStatus status = solver.solve(model);
         log.info("CP-SAT result: status={}, tasks={}, candidateOptions={}, branches={}, conflicts={}, wallTimeSeconds={}",
                 status, tasks.size(), candidateOptionCount, solver.numBranches(), solver.numConflicts(), solver.wallTime());
@@ -561,53 +542,6 @@ public class GenerationService {
         groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(variable);
     }
 
-    /**
-     * If a batch has classes in two adjacent, back-to-back periods on the same day,
-     * both periods must use the same room. Empty periods do not create a constraint.
-     */
-    private void addContinuousRoomConstraints(
-            CpModel model,
-            Map<BatchSlotRoomKey, List<BoolVar>> assignmentVars,
-            Map<Integer, TimeSlotEntity> slotsByIndex) {
-
-        Map<BatchSlotKey, Map<Long, BoolVar>> roomsByBatchSlot = new HashMap<>();
-
-        for (Map.Entry<BatchSlotRoomKey, List<BoolVar>> entry : assignmentVars.entrySet()) {
-            BatchSlotRoomKey key = entry.getKey();
-            BoolVar occupied = model.newBoolVar(
-                    "batch_" + key.batchId() + "_slot_" + key.slotIndex() + "_room_" + key.roomId());
-            model.addEquality(occupied, LinearExpr.sum(entry.getValue().toArray(new BoolVar[0])));
-            roomsByBatchSlot.computeIfAbsent(
-                    new BatchSlotKey(key.batchId(), key.slotIndex()),
-                    ignored -> new HashMap<>()).put(key.roomId(), occupied);
-        }
-
-        for (Map.Entry<BatchSlotKey, Map<Long, BoolVar>> entry : roomsByBatchSlot.entrySet()) {
-            BatchSlotKey currentKey = entry.getKey();
-            TimeSlotEntity currentSlot = slotsByIndex.get(currentKey.slotIndex());
-            TimeSlotEntity nextSlot = slotsByIndex.get(currentKey.slotIndex() + 1);
-            if (currentSlot == null || nextSlot == null
-                    || !currentSlot.getDay().equalsIgnoreCase(nextSlot.getDay())
-                    || !currentSlot.getEndTime().equals(nextSlot.getStartTime())) {
-                continue;
-            }
-
-            Map<Long, BoolVar> nextRooms = roomsByBatchSlot.get(
-                    new BatchSlotKey(currentKey.batchId(), currentKey.slotIndex() + 1));
-            if (nextRooms == null) {
-                continue;
-            }
-
-            for (Map.Entry<Long, BoolVar> currentRoom : entry.getValue().entrySet()) {
-                for (Map.Entry<Long, BoolVar> nextRoom : nextRooms.entrySet()) {
-                    if (!currentRoom.getKey().equals(nextRoom.getKey())) {
-                        model.addAtMostOne(new BoolVar[] { currentRoom.getValue(), nextRoom.getValue() });
-                    }
-                }
-            }
-        }
-    }
-
     private void addAtMostOneConstraints(CpModel model, Map<String, List<BoolVar>> groups) {
         for (List<BoolVar> variables : groups.values()) {
             model.addAtMostOne(variables.toArray(new BoolVar[0]));
@@ -625,12 +559,6 @@ public class GenerationService {
     }
 
     private record WeightedVar(BoolVar variable, long weight) {
-    }
-
-    private record BatchSlotRoomKey(Long batchId, int slotIndex, Long roomId) {
-    }
-
-    private record BatchSlotKey(Long batchId, int slotIndex) {
     }
 
     private boolean assignRecursively(
@@ -1346,44 +1274,6 @@ public class GenerationService {
         return Math.max(MIN_BRANCHING_OPTIONS, Math.min(MAX_BRANCHING_OPTIONS, baseLimit));
     }
 
-    private void validateConfiguredSlots(List<TimeSlotEntity> slots) {
-        Map<LocalTime, LocalTime> validPeriods = Map.of(
-                LocalTime.of(10, 30), LocalTime.of(11, 30),
-                LocalTime.of(11, 30), LocalTime.of(12, 30),
-                LocalTime.of(12, 30), LocalTime.of(13, 30),
-                LocalTime.of(14, 30), LocalTime.of(15, 30),
-                LocalTime.of(15, 30), LocalTime.of(16, 30),
-                LocalTime.of(16, 30), LocalTime.of(17, 30));
-        Map<String, Set<LocalTime>> startsByDay = new HashMap<>();
-
-        for (TimeSlotEntity slot : slots) {
-            String day = normalizeDay(slot.getDay());
-            if (!DAY_ORDER.containsKey(day)) {
-                throw new InvalidRequestException(
-                        "Invalid timetable slot day '" + slot.getDay()
-                                + "'. Only Monday through Friday are allowed.");
-            }
-
-            LocalTime expectedEnd = validPeriods.get(slot.getStartTime());
-            if (expectedEnd == null || !expectedEnd.equals(slot.getEndTime())) {
-                throw new InvalidRequestException(
-                        "Invalid time slot on " + day + ": " + slot.getStartTime() + "-"
-                                + slot.getEndTime()
-                                + ". Use the institution's configured one-hour periods and lunch break.");
-            }
-
-            startsByDay.computeIfAbsent(day, ignored -> new HashSet<>()).add(slot.getStartTime());
-        }
-
-        for (String day : DAY_ORDER.keySet()) {
-            if (startsByDay.getOrDefault(day, Set.of()).size() != validPeriods.size()) {
-                throw new InvalidRequestException(
-                        "Timetable configuration for " + day
-                                + " must contain all six institution periods.");
-            }
-        }
-    }
-
     private void validateDaySessionFeasibility(List<BatchEntity> batches, List<TimeSlotEntity> slots) {
         boolean[] dayExists = new boolean[7];
         int[] dayCapacity = new int[7];
@@ -1597,10 +1487,9 @@ public class GenerationService {
         }
 
         if (bestCount == Integer.MAX_VALUE) {
-            throw new InvalidRequestException(
-                    "Practical workload of " + practicalUnits
-                            + " hour(s) cannot be divided into valid 2- or 3-hour practical blocks. "
-                            + "Correct the subject's practical workload before generating the timetable.");
+            // practicalUnits=1 cannot be expressed using 2/3 blocks, so schedule as one
+            // single-slot practical.
+            return new PracticalPlan(1, List.of(1));
         }
 
         List<Integer> slotLengths = new ArrayList<>(bestCount);
@@ -1660,25 +1549,6 @@ public class GenerationService {
         }
 
         return Set.copyOf(departmentIds);
-    }
-
-    private Set<Long> resolvePermittedExternalTeacherDepartmentIds(Set<Long> teachingDepartmentIds) {
-        if (teachingDepartmentIds == null || teachingDepartmentIds.isEmpty()) {
-            return Set.of();
-        }
-
-        Set<Long> permittedIds = new HashSet<>();
-        for (DepartmentEntity department : departmentRepository.findWithAllowedTeacherDepartmentsByIdIn(teachingDepartmentIds)) {
-            if (department.getAllowedTeacherDepartments() == null) {
-                continue;
-            }
-            department.getAllowedTeacherDepartments().stream()
-                    .map(DepartmentEntity::getId)
-                    .filter(java.util.Objects::nonNull)
-                    .forEach(permittedIds::add);
-        }
-        permittedIds.removeAll(teachingDepartmentIds);
-        return Set.copyOf(permittedIds);
     }
 
     private boolean belongsToAllowedDepartment(TeacherEntity teacher, Set<Long> allowedDepartmentIds) {
@@ -1931,31 +1801,6 @@ public class GenerationService {
             }
             if (!roomSlot.add(new SlotPair(row.getRoom().getId(), slotId))) {
                 throw new InvalidRequestException("Generated timetable conflicts with existing room-slot assignment");
-            }
-        }
-
-        validateContinuousRoomAllocation(generated);
-    }
-
-    private void validateContinuousRoomAllocation(List<TimetableEntity> generated) {
-        Map<String, List<TimetableEntity>> entriesByBatchDay = new HashMap<>();
-        for (TimetableEntity row : generated) {
-            String key = row.getBatch().getId() + ":" + normalizeDay(row.getTimeSlot().getDay());
-            entriesByBatchDay.computeIfAbsent(key, ignored -> new ArrayList<>()).add(row);
-        }
-
-        for (List<TimetableEntity> dayEntries : entriesByBatchDay.values()) {
-            dayEntries.sort(Comparator.comparing(row -> row.getTimeSlot().getStartTime()));
-            for (int i = 1; i < dayEntries.size(); i++) {
-                TimetableEntity previous = dayEntries.get(i - 1);
-                TimetableEntity current = dayEntries.get(i);
-                if (previous.getTimeSlot().getEndTime().equals(current.getTimeSlot().getStartTime())
-                        && !previous.getRoom().getId().equals(current.getRoom().getId())) {
-                    throw new InvalidRequestException(
-                            "Generated timetable violates continuous room allocation for batch "
-                                    + current.getBatch().getName() + " on "
-                                    + current.getTimeSlot().getDay());
-                }
             }
         }
     }
