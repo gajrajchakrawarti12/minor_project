@@ -80,7 +80,8 @@ class TimetableConstraintValidatorTest {
                         slot(4L, "MONDAY", "10:30", "11:30")));
 
         assertTrue(validator.validate(entries).stream()
-                .anyMatch(message -> message.contains("department and subject specialization must both match")));
+                .anyMatch(message -> message.contains("explicitly permitted")
+                        && message.contains("subject specialization")));
     }
 
     @Test
