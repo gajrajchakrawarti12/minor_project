@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
@@ -35,6 +36,8 @@ import com.google.ortools.sat.LinearExpr;
 import com.backend.common.exception.InvalidRequestException;
 import com.backend.batch.BatchEntity;
 import com.backend.batch.BatchRepository;
+import com.backend.department.DepartmentEntity;
+import com.backend.department.DepartmentRepository;
 import com.backend.room.RoomEntity;
 import com.backend.room.RoomRepository;
 import com.backend.subject.SubjectEntity;
@@ -58,6 +61,8 @@ public class GenerationService {
 
     @Autowired
     private BatchRepository batchRepository;
+    @Autowired
+    private DepartmentRepository departmentRepository;
     @Autowired
     private TimeSlotRepository timeSlotRepository;
     @Autowired
@@ -84,8 +89,14 @@ public class GenerationService {
             List<TimeSlotEntity> slots = sortTimeSlots(timeSlotRepository.findAll());
             List<RoomEntity> rooms = roomRepository.findAll();
 
-            if (batches.isEmpty() || slots.isEmpty() || rooms.isEmpty()) {
-                throw new RuntimeException("Missing required data");
+            if (batches.isEmpty()) {
+                throw new InvalidRequestException("No matching batches found for timetable generation.");
+            }
+            if (slots.isEmpty()) {
+                throw new InvalidRequestException("No time slots available. Please add time slots before generating.");
+            }
+            if (rooms.isEmpty()) {
+                throw new InvalidRequestException("No rooms available. Please add classrooms and labs before generating.");
             }
 
             validateDaySessionFeasibility(batches, slots);
@@ -101,7 +112,8 @@ public class GenerationService {
                     existingTimetables,
                     deadlineNanos);
             if (generated == null || generated.isEmpty()) {
-                throw new RuntimeException("Unable to generate timetable");
+                throw new InvalidRequestException(
+                        "Unable to generate timetable: no schedulable sessions were found for the selected batches.");
             }
 
             validateGeneratedUniqueness(generated, existingTimetables);
@@ -135,15 +147,39 @@ public class GenerationService {
             long deadlineNanos) {
 
         if (batches.size() >= CHUNKED_GENERATION_THRESHOLD) {
+            String initialFailureReason = null;
+            if (batches.size() < SINGLE_BATCH_CHUNK_THRESHOLD) {
+                long globalDeadlineNanos = computeGlobalAttemptDeadline(deadlineNanos);
+                log.info("Attempting global CP-SAT solve for {} batches before chunking fallback", batches.size());
+                SolveResult globalResult = generateTimetableEntitiesForBatchGroup(
+                        batches,
+                        rooms,
+                        sortedSlots,
+                        existingTimetables,
+                        globalDeadlineNanos,
+                        0,
+                        MAX_GLOBAL_CANDIDATE_OPTIONS);
+                if (globalResult.succeeded()) {
+                    return globalResult.entries();
+                }
+                initialFailureReason = globalResult.failureReason();
+                log.warn("Global CP-SAT solve skipped/failed for {} batches ({}); falling back to conflict-first chunked retries",
+                        batches.size(), initialFailureReason);
+            } else {
+                log.info("Skipping global CP-SAT solve for {} batches (>= {}); starting conflict-first chunked solving",
+                        batches.size(), SINGLE_BATCH_CHUNK_THRESHOLD);
+            }
+
             return generateTimetableEntitiesChunked(
                     batches,
                     rooms,
                     sortedSlots,
                     existingTimetables,
-                    deadlineNanos);
+                    deadlineNanos,
+                    initialFailureReason);
         }
 
-        return generateTimetableEntitiesForBatchGroup(
+        return generateTimetableEntitiesDirectWithRetry(
                 batches,
                 rooms,
                 sortedSlots,
@@ -151,15 +187,72 @@ public class GenerationService {
                 deadlineNanos);
     }
 
-    private List<TimetableEntity> generateTimetableEntitiesChunked(
+    private long computeGlobalAttemptDeadline(long deadlineNanos) {
+        long remainingNanos = Math.max(0L, deadlineNanos - System.nanoTime());
+        long fractionalNanos = (long) (remainingNanos * GLOBAL_SOLVE_BUDGET_FRACTION);
+        long capNanos = TimeUnit.MILLISECONDS.toNanos(MAX_GLOBAL_SOLVE_MS);
+        long budgetNanos = Math.max(TimeUnit.MILLISECONDS.toNanos(500L), Math.min(fractionalNanos, capNanos));
+        return Math.min(deadlineNanos, System.nanoTime() + budgetNanos);
+    }
+
+    private long computeChunkDeadline(long deadlineNanos, int remainingChunks) {
+        long remainingNanos = Math.max(0L, deadlineNanos - System.nanoTime());
+        long fairShareNanos = remainingNanos / Math.max(1, remainingChunks);
+        long maxChunkNanos = TimeUnit.SECONDS.toNanos(12L);
+        long minChunkNanos = TimeUnit.SECONDS.toNanos(3L);
+        long budgetNanos = Math.min(maxChunkNanos, Math.max(minChunkNanos, fairShareNanos));
+        return Math.min(deadlineNanos, System.nanoTime() + budgetNanos);
+    }
+
+    private List<TimetableEntity> generateTimetableEntitiesDirectWithRetry(
             List<BatchEntity> batches,
             List<RoomEntity> rooms,
             List<TimeSlotEntity> sortedSlots,
             List<TimetableEntity> existingTimetables,
             long deadlineNanos) {
 
+        String lastReason = "no feasible assignment found";
+        for (int attempt = 1; attempt <= MAX_DIRECT_SOLVE_RETRY_ATTEMPTS; attempt++) {
+            if (shouldStop(deadlineNanos)) {
+                throwGenerationTimeout();
+            }
+
+            List<BatchEntity> orderedBatches = attempt == 1
+                    ? batches
+                    : orderBatchesForGeneration(batches, attempt, Set.of());
+            SolveResult result = generateTimetableEntitiesForBatchGroup(
+                    orderedBatches,
+                    rooms,
+                    sortedSlots,
+                    existingTimetables,
+                    deadlineNanos,
+                    attempt - 1,
+                    Integer.MAX_VALUE);
+            if (result.succeeded()) {
+                return result.entries();
+            }
+
+            lastReason = result.failureReason() != null ? result.failureReason() : lastReason;
+            log.warn("Direct CP-SAT attempt {}/{} failed for batches {}: {}",
+                    attempt, MAX_DIRECT_SOLVE_RETRY_ATTEMPTS, formatBatchNames(orderedBatches), lastReason);
+        }
+
+        throw new InvalidRequestException(
+                "Unable to generate timetable for batches " + formatBatchNames(batches) + ": " + lastReason);
+    }
+
+    private List<TimetableEntity> generateTimetableEntitiesChunked(
+            List<BatchEntity> batches,
+            List<RoomEntity> rooms,
+            List<TimeSlotEntity> sortedSlots,
+            List<TimetableEntity> existingTimetables,
+            long deadlineNanos,
+            String initialFailureReason) {
+
         int baseChunkSize = resolveBatchChunkSize(batches.size());
         List<BatchEntity> lastFailedChunk = List.of();
+        Set<Long> prioritizedBatchIds = new LinkedHashSet<>();
+        String lastFailureReason = initialFailureReason;
 
         for (int orderAttempt = 1; orderAttempt <= MAX_CHUNK_ORDER_ATTEMPTS; orderAttempt++) {
             if (shouldStop(deadlineNanos)) {
@@ -167,34 +260,56 @@ public class GenerationService {
             }
 
             int chunkSize = resolveChunkSizeForOrderAttempt(baseChunkSize, orderAttempt);
-            List<BatchEntity> orderedBatches = orderBatchesForGeneration(batches, orderAttempt);
+            List<BatchEntity> orderedBatches = orderBatchesForGeneration(batches, orderAttempt, prioritizedBatchIds);
 
             List<TimetableEntity> generatedAll = new ArrayList<>();
             List<TimetableEntity> seededExisting = new ArrayList<>(existingTimetables);
             List<BatchEntity> failedChunk = List.of();
 
+            int chunkIndex = 0;
+            int totalChunks = (orderedBatches.size() + chunkSize - 1) / chunkSize;
             for (int startIndex = 0; startIndex < orderedBatches.size(); startIndex += chunkSize) {
                 if (shouldStop(deadlineNanos)) {
                     throwGenerationTimeout();
                 }
 
+                chunkIndex++;
                 int endIndex = Math.min(startIndex + chunkSize, orderedBatches.size());
                 List<BatchEntity> chunkBatches = orderedBatches.subList(startIndex, endIndex);
+                int seed = orderAttempt * 100 + chunkIndex;
+                int remainingChunks = Math.max(1, totalChunks - chunkIndex + 1);
+                long chunkDeadlineNanos = computeChunkDeadline(deadlineNanos, remainingChunks);
 
-                List<TimetableEntity> chunkGenerated = generateTimetableEntitiesForBatchGroup(
+                SolveResult chunkResult = generateTimetableEntitiesForBatchGroup(
                         chunkBatches,
                         rooms,
                         sortedSlots,
                         seededExisting,
-                        deadlineNanos);
+                        chunkDeadlineNanos,
+                        seed,
+                        Integer.MAX_VALUE);
 
-                if (chunkGenerated == null) {
+                if (!chunkResult.succeeded()) {
                     failedChunk = List.copyOf(chunkBatches);
+                    lastFailureReason = chunkResult.failureReason() != null
+                            ? chunkResult.failureReason()
+                            : "no feasible assignment found";
+                    log.warn("Chunked attempt {}/{} failed on chunk {}: {}",
+                            orderAttempt, MAX_CHUNK_ORDER_ATTEMPTS, formatBatchNames(failedChunk), lastFailureReason);
+                    // Conflict-first retry: schedule the failing batches earlier in the next pass.
+                    Set<Long> nextPriority = new LinkedHashSet<>();
+                    for (BatchEntity failed : failedChunk) {
+                        if (failed.getId() != null) {
+                            nextPriority.add(failed.getId());
+                        }
+                    }
+                    nextPriority.addAll(prioritizedBatchIds);
+                    prioritizedBatchIds = nextPriority;
                     break;
                 }
 
-                generatedAll.addAll(chunkGenerated);
-                seededExisting.addAll(chunkGenerated);
+                generatedAll.addAll(chunkResult.entries());
+                seededExisting.addAll(chunkResult.entries());
             }
 
             if (failedChunk.isEmpty()) {
@@ -205,9 +320,13 @@ public class GenerationService {
         }
 
         String failedGroup = lastFailedChunk.isEmpty() ? "[unknown]" : formatBatchNames(lastFailedChunk);
+        String detail = (lastFailureReason == null || lastFailureReason.isBlank())
+                ? "Try fewer batches or reduce weekly load for these batches."
+                : lastFailureReason;
         throw new InvalidRequestException(
                 "Unable to generate timetable for batch group " + failedGroup
-                        + " after trying multiple scheduling orders. Try fewer batches or reduce weekly load for these batches.");
+                        + " after trying global solve and " + MAX_CHUNK_ORDER_ATTEMPTS
+                        + " conflict-first chunked orders. Last reason: " + detail);
     }
 
     private int resolveBatchChunkSize(int totalBatches) {
@@ -227,7 +346,10 @@ public class GenerationService {
         return Math.min(baseChunkSize + 1, 2);
     }
 
-    private List<BatchEntity> orderBatchesForGeneration(List<BatchEntity> batches, int orderAttempt) {
+    private List<BatchEntity> orderBatchesForGeneration(
+            List<BatchEntity> batches,
+            int orderAttempt,
+            Set<Long> prioritizedBatchIds) {
         List<BatchEntity> ordered = new ArrayList<>(batches);
 
         Comparator<BatchEntity> idComparator = (orderAttempt % 2 == 0)
@@ -235,11 +357,11 @@ public class GenerationService {
                 : Comparator.comparing(BatchEntity::getId);
 
         ordered.sort(Comparator
-                .comparingInt(this::estimateBatchDemand)
-                .reversed()
+                .comparing((BatchEntity batch) -> !prioritizedBatchIds.contains(batch.getId()))
+                .thenComparing(Comparator.comparingInt(this::estimateBatchDemand).reversed())
                 .thenComparing(idComparator));
 
-        if (!ordered.isEmpty()) {
+        if (!ordered.isEmpty() && prioritizedBatchIds.isEmpty()) {
             int rotation = ((orderAttempt - 1) / 2) % ordered.size();
             if (rotation > 0) {
                 Collections.rotate(ordered, rotation);
@@ -273,29 +395,34 @@ public class GenerationService {
         return builder.toString();
     }
 
-    private List<TimetableEntity> generateTimetableEntitiesForBatchGroup(
+    private SolveResult generateTimetableEntitiesForBatchGroup(
             List<BatchEntity> batches,
             List<RoomEntity> rooms,
             List<TimeSlotEntity> sortedSlots,
             List<TimetableEntity> existingTimetables,
-            long deadlineNanos) {
+            long deadlineNanos,
+            int randomSeed,
+            int maxCandidateOptions) {
 
         if (shouldStop(deadlineNanos)) {
-            throwGenerationTimeout();
+            return SolveResult.failure("time budget exhausted before building tasks for batches "
+                    + formatBatchNames(batches));
         }
 
         PrecomputedSlots precomputedSlots = initializeSlotPrecomputation(sortedSlots, rooms);
         List<SessionTask> baseTasks = buildTasks(batches, precomputedSlots);
         if (baseTasks.isEmpty()) {
-            return List.of();
+            return SolveResult.success(List.of());
         }
         validateDepartmentResourceFeasibility(baseTasks, precomputedSlots);
 
         if (shouldStop(deadlineNanos)) {
-            throwGenerationTimeout();
+            return SolveResult.failure("time budget exhausted before solving batches "
+                    + formatBatchNames(batches));
         }
 
-        return solveWithCpSat(baseTasks, existingTimetables, precomputedSlots, sortedSlots.size(), deadlineNanos);
+        return solveWithCpSat(baseTasks, existingTimetables, precomputedSlots, sortedSlots.size(), deadlineNanos,
+                randomSeed, maxCandidateOptions);
     }
 
     // ================= TASK BUILDER =================
@@ -304,45 +431,33 @@ public class GenerationService {
         List<SessionTask> tasks = new ArrayList<>();
         Map<Long, List<TeacherEntity>> teachersBySubjectId = new HashMap<>();
         Map<String, List<TeacherEntity>> fallbackTeachersByDepartments = new HashMap<>();
+        Map<String, Set<Long>> permittedCrossDeptCache = new HashMap<>();
         Map<Long, List<RoomEntity>> practicalRoomsByBatchSubject = new HashMap<>();
 
         for (BatchEntity batch : batches) {
             for (SubjectEntity subject : batch.getSubject()) {
                 Set<Long> allowedDepartmentIds = resolveAllowedDepartmentIds(batch, subject);
+                String departmentKey = departmentCacheKey(allowedDepartmentIds);
+                Set<Long> permittedCrossDepartmentIds = permittedCrossDeptCache.computeIfAbsent(
+                        departmentKey,
+                        ignored -> resolvePermittedTeacherDepartmentIds(batch, subject, allowedDepartmentIds));
 
                 List<TeacherEntity> allSpecializedTeachers = teachersBySubjectId.computeIfAbsent(
                         subject.getId(),
                         subjectId -> teacherRepository.findDistinctBySpecializations_Id(subjectId));
 
-                List<TeacherEntity> specializedTeachers = allSpecializedTeachers.stream()
-                        .filter(teacher -> belongsToAllowedDepartment(teacher, allowedDepartmentIds))
-                        .toList();
-
-                List<TeacherEntity> fallbackTeachers = List.of();
-
-                if (specializedTeachers.isEmpty()) {
-                    if (!allSpecializedTeachers.isEmpty()) {
-                        // Prefer subject specialization even when department mapping is incomplete.
-                        specializedTeachers = allSpecializedTeachers;
-                    } else {
-                        // Last resort: allow same-department teachers if specialization data is
-                        // missing.
-                        String departmentKey = departmentCacheKey(allowedDepartmentIds);
-                        fallbackTeachers = fallbackTeachersByDepartments.computeIfAbsent(
-                                departmentKey,
-                                ignored -> findTeachersInAllowedDepartments(allowedDepartmentIds));
-                        if (fallbackTeachers.isEmpty()) {
-                            throw new InvalidRequestException(
-                                    "No teacher available for subject '" + subject.getName()
-                                            + "' in allowed departments " + allowedDepartmentIds);
-                        }
-                    }
-                }
+                List<TeacherCandidate> teacherCandidates = resolveEligibleTeacherCandidates(
+                        batch,
+                        subject,
+                        allowedDepartmentIds,
+                        permittedCrossDepartmentIds,
+                        allSpecializedTeachers,
+                        fallbackTeachersByDepartments);
 
                 addTasks(tasks, batch, subject, SessionType.LECTURE, safe(subject.getLecture()), 0,
-                        specializedTeachers, fallbackTeachers, allowedDepartmentIds, null);
+                        teacherCandidates, allowedDepartmentIds, null);
                 addTasks(tasks, batch, subject, SessionType.TUTORIAL, safe(subject.getTutorial()), 0,
-                        specializedTeachers, fallbackTeachers, allowedDepartmentIds, null);
+                        teacherCandidates, allowedDepartmentIds, null);
 
                 PracticalPlan practicalPlan = buildPracticalPlan(safe(subject.getPractical()));
                 long practicalRoomKey = subjectMaskKey(batch.getId(), subject.getId());
@@ -351,12 +466,128 @@ public class GenerationService {
                         ignored -> resolvePracticalRooms(batch, allowedDepartmentIds, precomputedSlots));
                 for (int slotLength : practicalPlan.slotLengths()) {
                     addTasks(tasks, batch, subject, SessionType.PRACTICAL, 1, slotLength,
-                            specializedTeachers, fallbackTeachers, allowedDepartmentIds, practicalRooms);
+                            teacherCandidates, allowedDepartmentIds, practicalRooms);
                 }
             }
         }
 
         return tasks;
+    }
+
+    private List<TeacherCandidate> resolveEligibleTeacherCandidates(
+            BatchEntity batch,
+            SubjectEntity subject,
+            Set<Long> allowedDepartmentIds,
+            Set<Long> permittedCrossDepartmentIds,
+            List<TeacherEntity> allSpecializedTeachers,
+            Map<String, List<TeacherEntity>> fallbackTeachersByDepartments) {
+
+        List<TeacherCandidate> candidates = new ArrayList<>();
+        Set<Long> addedTeacherIds = new HashSet<>();
+
+        for (TeacherEntity teacher : allSpecializedTeachers) {
+            if (belongsToAllowedDepartment(teacher, allowedDepartmentIds)) {
+                if (addedTeacherIds.add(teacher.getId())) {
+                    candidates.add(new TeacherCandidate(teacher, false, 0));
+                }
+            }
+        }
+
+        // Include explicitly permitted cross-department specialists alongside home-department
+        // faculty (with a soft penalty) so a single home-department teacher does not become a bottleneck.
+        for (TeacherEntity teacher : allSpecializedTeachers) {
+            if (belongsToAllowedDepartment(teacher, permittedCrossDepartmentIds)) {
+                if (addedTeacherIds.add(teacher.getId())) {
+                    candidates.add(new TeacherCandidate(teacher, false, PERMITTED_CROSS_DEPT_TEACHER_PENALTY));
+                }
+            }
+        }
+
+        if (!candidates.isEmpty()) {
+            return candidates;
+        }
+
+        if (!allSpecializedTeachers.isEmpty()) {
+            log.warn(
+                    "No specialized teacher in allowed departments {} or permitted cross-departments {} for subject '{}' (batch '{}'); falling back to {} specialized teachers from other departments.",
+                    allowedDepartmentIds, permittedCrossDepartmentIds, subject.getName(), batch.getName(),
+                    allSpecializedTeachers.size());
+            for (TeacherEntity teacher : allSpecializedTeachers) {
+                if (addedTeacherIds.add(teacher.getId())) {
+                    candidates.add(new TeacherCandidate(teacher, true, FALLBACK_TEACHER_PENALTY));
+                }
+            }
+            return candidates;
+        }
+
+        // Last resort: allow teachers in the subject's allowed departments if specialization data is missing.
+        // Keep cross-department expansion strictly for specialized teachers to avoid blowing up CP-SAT variables.
+        String fallbackKey = departmentCacheKey(allowedDepartmentIds);
+        List<TeacherEntity> fallbackTeachers = fallbackTeachersByDepartments.computeIfAbsent(
+                fallbackKey,
+                ignored -> findTeachersInAllowedDepartments(allowedDepartmentIds));
+        if (fallbackTeachers.isEmpty()) {
+            throw new InvalidRequestException(
+                    "No teacher available for subject '" + subject.getName()
+                            + "' (batch '" + batch.getName() + "') in allowed departments "
+                            + allowedDepartmentIds);
+        }
+
+        log.warn(
+                "No specialized teacher found anywhere for subject '{}' (batch '{}'); falling back to {} unspecialized teachers in departments {}.",
+                subject.getName(), batch.getName(), fallbackTeachers.size(), allowedDepartmentIds);
+        for (TeacherEntity teacher : fallbackTeachers) {
+            if (addedTeacherIds.add(teacher.getId())) {
+                candidates.add(new TeacherCandidate(teacher, true, FALLBACK_TEACHER_PENALTY));
+            }
+        }
+        return candidates;
+    }
+
+    private Set<Long> resolvePermittedTeacherDepartmentIds(
+            BatchEntity batch,
+            SubjectEntity subject,
+            Set<Long> allowedDepartmentIds) {
+        Set<Long> permittedIds = new HashSet<>();
+        if (allowedDepartmentIds.isEmpty()) {
+            return Set.of();
+        }
+
+        List<DepartmentEntity> departments = null;
+        if (departmentRepository != null) {
+            departments = departmentRepository.findWithAllowedTeacherDepartmentsByIdIn(allowedDepartmentIds);
+        }
+
+        if (departments != null && !departments.isEmpty()) {
+            for (DepartmentEntity department : departments) {
+                collectPermittedDepartmentIds(department, allowedDepartmentIds, permittedIds);
+            }
+            return Set.copyOf(permittedIds);
+        }
+
+        if (subject.getDepartments() != null) {
+            for (DepartmentEntity department : subject.getDepartments()) {
+                collectPermittedDepartmentIds(department, allowedDepartmentIds, permittedIds);
+            }
+        }
+        if (permittedIds.isEmpty() && batch.getDepartment() != null) {
+            collectPermittedDepartmentIds(batch.getDepartment(), allowedDepartmentIds, permittedIds);
+        }
+        return Set.copyOf(permittedIds);
+    }
+
+    private void collectPermittedDepartmentIds(
+            DepartmentEntity department,
+            Set<Long> allowedDepartmentIds,
+            Set<Long> permittedIds) {
+        if (department == null || department.getAllowedTeacherDepartments() == null) {
+            return;
+        }
+        for (DepartmentEntity provider : department.getAllowedTeacherDepartments()) {
+            if (provider != null && provider.getId() != null && !allowedDepartmentIds.contains(provider.getId())) {
+                permittedIds.add(provider.getId());
+            }
+        }
     }
 
     private void addTasks(
@@ -366,13 +597,12 @@ public class GenerationService {
             SessionType type,
             int count,
             int practicalSlotLength,
-            List<TeacherEntity> specializedTeachers,
-            List<TeacherEntity> fallbackTeachers,
+            List<TeacherCandidate> teacherCandidates,
             Set<Long> allowedDepartmentIds,
             List<RoomEntity> practicalRooms) {
 
         for (int i = 0; i < count; i++) {
-            tasks.add(new SessionTask(batch, subject, type, specializedTeachers, fallbackTeachers, practicalSlotLength,
+            tasks.add(new SessionTask(batch, subject, type, teacherCandidates, practicalSlotLength,
                     allowedDepartmentIds, practicalRooms));
         }
     }
@@ -399,12 +629,14 @@ public class GenerationService {
 
     // ================= BACKTRACKING =================
 
-    private List<TimetableEntity> solveWithCpSat(
+    private SolveResult solveWithCpSat(
             List<SessionTask> tasks,
             List<TimetableEntity> existingTimetables,
             PrecomputedSlots precomputedSlots,
             int totalSlotCount,
-            long deadlineNanos) {
+            long deadlineNanos,
+            int randomSeed,
+            int maxCandidateOptions) {
 
         Loader.loadNativeLibraries();
 
@@ -414,7 +646,8 @@ public class GenerationService {
         List<List<AssignmentOption>> optionsByTask = new ArrayList<>(tasks.size());
         for (SessionTask task : tasks) {
             if (shouldStop(deadlineNanos)) {
-                throwGenerationTimeout();
+                return SolveResult.failure("time budget exhausted while building candidates for batch '"
+                        + task.getBatch().getName() + "', subject '" + task.getSubject().getName() + "'");
             }
 
             List<AssignmentOption> options = getAllPossibleAssignments(
@@ -424,15 +657,33 @@ public class GenerationService {
                     Integer.MAX_VALUE,
                     deadlineNanos);
             if (options.isEmpty()) {
-                return null;
+                int roomCount = task.getSessionType() == SessionType.PRACTICAL
+                        ? (task.getCachedPracticalRooms() == null ? 0 : task.getCachedPracticalRooms().size())
+                        : precomputedSlots.nonLabRooms().size();
+                String sessionDetail = task.getSessionType() == SessionType.PRACTICAL
+                        ? "PRACTICAL(" + task.getPracticalSlotLength() + "h)"
+                        : task.getSessionType().name();
+                return SolveResult.failure(
+                        "no valid (teacher, room, time slot) option for batch '" + task.getBatch().getName()
+                                + "', subject '" + task.getSubject().getName()
+                                + "' (" + sessionDetail + "): eligibleTeachers=" + task.teacherPoolSize()
+                                + ", compatibleRooms=" + roomCount
+                                + ", allowedDepts=" + task.getAllowedDepartmentIds()
+                                + ". Check teacher/lab contention with already scheduled batches or consecutive lab windows.");
             }
             optionsByTask.add(options);
         }
 
         int candidateOptionCount = optionsByTask.stream().mapToInt(List::size).sum();
-        log.info("Building CP-SAT model: tasks={}, candidateOptions={}, batches={}",
+        if (candidateOptionCount > maxCandidateOptions) {
+            return SolveResult.failure(
+                    "candidateOptions=" + candidateOptionCount + " exceeds global solve limit of "
+                            + maxCandidateOptions + "; switching directly to chunked solving");
+        }
+        log.info("Building CP-SAT model: tasks={}, candidateOptions={}, batches={}, randomSeed={}",
                 tasks.size(), candidateOptionCount,
-                tasks.stream().map(task -> task.getBatch().getId()).distinct().count());
+                tasks.stream().map(task -> task.getBatch().getId()).distinct().count(),
+                randomSeed);
 
         CpModel model = new CpModel();
         Map<String, List<BoolVar>> resourceSlotVars = new HashMap<>();
@@ -516,13 +767,25 @@ public class GenerationService {
         solver.getParameters().setMaxTimeInSeconds(
                 Math.max(0.001, (deadlineNanos - System.nanoTime()) / 1_000_000_000.0));
         solver.getParameters().setNumSearchWorkers(Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
+        if (randomSeed != 0) {
+            solver.getParameters().setRandomSeed(randomSeed);
+            solver.getParameters().setRandomizeSearch(true);
+        }
         CpSolverStatus status = solver.solve(model);
-        log.info("CP-SAT result: status={}, tasks={}, candidateOptions={}, branches={}, conflicts={}, wallTimeSeconds={}",
-                status, tasks.size(), candidateOptionCount, solver.numBranches(), solver.numConflicts(), solver.wallTime());
+        log.info("CP-SAT result: status={}, tasks={}, candidateOptions={}, branches={}, conflicts={}, randomSeed={}, wallTimeSeconds={}",
+                status, tasks.size(), candidateOptionCount, solver.numBranches(), solver.numConflicts(),
+                randomSeed, solver.wallTime());
 
         if (status != CpSolverStatus.OPTIMAL && status != CpSolverStatus.FEASIBLE) {
-            log.warn("CP-SAT did not find a feasible timetable; status={}", status);
-            return null;
+            String reason = status == CpSolverStatus.INFEASIBLE
+                    ? "CP-SAT proved INFEASIBLE (tasks=" + tasks.size() + ", candidateOptions="
+                            + candidateOptionCount + ", wallTime=" + String.format("%.2fs", solver.wallTime())
+                            + "). No schedule satisfies all hard constraints with the current teachers, rooms, and existing reservations."
+                    : "CP-SAT returned " + status + " (timed out or stopped before finding a solution; tasks="
+                            + tasks.size() + ", candidateOptions=" + candidateOptionCount
+                            + ", wallTime=" + String.format("%.2fs", solver.wallTime()) + ").";
+            log.warn("CP-SAT did not find a feasible timetable: {}", reason);
+            return SolveResult.failure(reason);
         }
 
         List<TimetableEntity> result = new ArrayList<>();
@@ -535,7 +798,7 @@ public class GenerationService {
                 }
             }
         }
-        return result;
+        return SolveResult.success(result);
     }
 
     private void addGroupedVar(Map<String, List<BoolVar>> groups, String key, BoolVar variable) {
@@ -1000,7 +1263,7 @@ public class GenerationService {
         return state.teacherLoad.getOrDefault(teacher.getId(), 0) * TEACHER_LOAD_WEIGHT
                 + state.roomLoad.getOrDefault(room.getId(), 0) * ROOM_LOAD_WEIGHT
                 + dayLoad[slotGroup.dayIndex()] * DAY_LOAD_WEIGHT
-                + (candidate.fallback() ? FALLBACK_TEACHER_PENALTY : 0)
+                + candidate.penalty()
                 + teacherSwitchPenalty
                 + gapPenalty * GAP_PENALTY_WEIGHT
                 + subjectDayCount * SAME_SUBJECT_DAY_PENALTY

@@ -29,6 +29,24 @@ final class SessionTask {
             int practicalSlotLength,
             Set<Long> allowedDepartmentIds,
             List<RoomEntity> practicalRooms) {
+        this(
+                batch,
+                subject,
+                sessionType,
+                buildLegacyCandidates(specializedTeachers, fallbackTeachers),
+                practicalSlotLength,
+                allowedDepartmentIds,
+                practicalRooms);
+    }
+
+    SessionTask(
+            BatchEntity batch,
+            SubjectEntity subject,
+            SessionType sessionType,
+            List<TeacherCandidate> teacherCandidates,
+            int practicalSlotLength,
+            Set<Long> allowedDepartmentIds,
+            List<RoomEntity> practicalRooms) {
         this.batch = batch;
         this.subject = subject;
         this.sessionType = sessionType;
@@ -36,15 +54,23 @@ final class SessionTask {
         this.allowedDepartmentIds = Set.copyOf(allowedDepartmentIds);
         this.cachedPracticalRooms = practicalRooms == null ? null : List.copyOf(practicalRooms);
 
+        List<TeacherCandidate> candidates = new ArrayList<>(teacherCandidates);
+        candidates.sort(Comparator.comparingInt(TeacherCandidate::penalty)
+                .thenComparing(candidate -> candidate.teacher().getId()));
+        this.teacherCandidates = List.copyOf(candidates);
+    }
+
+    private static List<TeacherCandidate> buildLegacyCandidates(
+            List<TeacherEntity> specializedTeachers,
+            List<TeacherEntity> fallbackTeachers) {
         List<TeacherCandidate> candidates = new ArrayList<>();
         for (TeacherEntity teacher : specializedTeachers) {
-            candidates.add(new TeacherCandidate(teacher, false));
+            candidates.add(new TeacherCandidate(teacher, false, 0));
         }
         for (TeacherEntity teacher : fallbackTeachers) {
-            candidates.add(new TeacherCandidate(teacher, true));
+            candidates.add(new TeacherCandidate(teacher, true, SchedulingConstants.FALLBACK_TEACHER_PENALTY));
         }
-        candidates.sort(Comparator.comparing(candidate -> candidate.teacher().getId()));
-        this.teacherCandidates = List.copyOf(candidates);
+        return candidates;
     }
 
     BatchEntity getBatch() {

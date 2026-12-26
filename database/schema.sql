@@ -21,7 +21,7 @@ SET @@SESSION.SQL_LOG_BIN= 0;
 -- GTID state at the beginning of the backup 
 --
 
-SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ 'f67ca9f5-e0b7-11f0-b6e0-08bfb8684890:1-2756';
+-- SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ 'f67ca9f5-e0b7-11f0-b6e0-08bfb8684890:1-2756';
 
 --
 -- Table structure for table `batch_subjects`
@@ -130,7 +130,7 @@ CREATE TABLE `rooms` (
 
 LOCK TABLES `rooms` WRITE;
 /*!40000 ALTER TABLE `rooms` DISABLE KEYS */;
-INSERT INTO `rooms` VALUES (1,_binary '\0','Room 207',1),(2,_binary '\0','Room 206',1),(3,_binary '\0','Room 105',1),(4,_binary '\0','Room 104',1),(5,_binary '\0','Room 103',1),(6,_binary '\0','Room 209',1),(7,_binary '\0','Room 217',1),(8,_binary '','Chemistry Lab',4),(9,_binary '','Physics Lab',3),(10,_binary '','VVNCC Lab-1 (Common)',NULL),(11,_binary '','VVNCC Lab-2 (Common)',NULL),(12,_binary '','MCA Lab',1),(13,_binary '','CSE lab',1),(14,_binary '','Lab 216',5);
+INSERT INTO `rooms` VALUES (1,_binary '\0','Room 207',1),(2,_binary '\0','Room 206',1),(3,_binary '\0','Room 105',1),(4,_binary '\0','Room 104',1),(5,_binary '\0','Room 103',1),(6,_binary '\0','Room 209',1),(7,_binary '\0','Room 217',1),(8,b'1','Chemistry Lab',4),(9,b'1','Physics Lab',3),(10,b'1','VVNCC Lab-1 (Common)',NULL),(11,b'1','VVNCC Lab-2 (Common)',NULL),(12,b'1','MCA Lab',1),(13,b'1','CSE lab',1),(14,b'1','Lab 216',5);
 /*!40000 ALTER TABLE `rooms` ENABLE KEYS */;
 UNLOCK TABLES;
 

@@ -31,7 +31,24 @@ record SlotGroup(
 record PracticalPlan(int sessionCount, List<Integer> slotLengths) {
 }
 
-record TeacherCandidate(TeacherEntity teacher, boolean fallback) {
+record TeacherCandidate(TeacherEntity teacher, boolean fallback, int penalty) {
+    TeacherCandidate(TeacherEntity teacher, boolean fallback) {
+        this(teacher, fallback, fallback ? SchedulingConstants.FALLBACK_TEACHER_PENALTY : 0);
+    }
+}
+
+record SolveResult(List<com.backend.timetable.TimetableEntity> entries, String failureReason) {
+    boolean succeeded() {
+        return entries != null;
+    }
+
+    static SolveResult success(List<com.backend.timetable.TimetableEntity> entries) {
+        return new SolveResult(entries, null);
+    }
+
+    static SolveResult failure(String reason) {
+        return new SolveResult(null, reason);
+    }
 }
 
 record SlotPair(Long left, Long right) {
